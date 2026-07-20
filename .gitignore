@@ -1,0 +1,22 @@
+# Python cache and local environments
+__pycache__/
+*.py[cod]
+abc/
+.venv/
+venv/
+
+# Local secrets: never commit these files
+.env
+.env.*
+.streamlit/secrets.toml
+
+# Runtime output and local test artifacts
+output/
+*.log
+policy-test.docx
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

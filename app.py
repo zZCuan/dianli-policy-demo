@@ -1,0 +1,776 @@
+"""Streamlit front end for the electricity policy formula demo."""
+from __future__ import annotations
+
+import hashlib
+import io
+import itertools
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+from lxml import etree
+
+import config
+from input_data import InputProvider
+from llm.openai_compat import OpenAICompatClient
+from pipeline.code_generator import CodeGenerator
+from pipeline.executor import Executor
+from pipeline.extractor import Extractor
+from pipeline.processor import Processor
+
+st.set_page_config(page_title="电力交易政策规则自动解析与计算仿真系统", page_icon="⚡", layout="wide")
+st.markdown("""
+<style>
+:root{--sg:#008c74;--sg-deep:#005b4d;--sg-dark:#073b35;--mint:#eaf6f2;--gold:#c9a75d;--ink:#172b28;--muted:#667b77;--line:#dbe8e4}
+.stApp{background:linear-gradient(180deg,#f7faf9 0,#f3f8f6 52%,#f8faf9 100%)}
+html,body,[class*=css]{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",Arial,sans-serif;color:var(--ink)}
+.block-container{max-width:1500px;padding-top:1.15rem;padding-bottom:3rem}
+[data-testid=stSidebar]{background:linear-gradient(180deg,#063d36 0%,#075247 58%,#04352f 100%);border-right:1px solid rgba(255,255,255,.1)}
+[data-testid=stSidebar] *{color:#f1fbf8!important}
+[data-testid=stSidebar] hr{border-color:rgba(255,255,255,.14)}
+[data-testid=stSidebar] [data-testid=stAlert]{background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.14)}
+.masthead{display:flex;align-items:center;justify-content:space-between;padding:12px 3px 18px;border-bottom:1px solid var(--line);margin-bottom:18px}
+.brand{display:flex;align-items:center;gap:12px}.brand-mark{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;background:linear-gradient(145deg,#00a987,#007963);color:white;font-size:23px;font-weight:800;box-shadow:0 8px 20px rgba(0,140,116,.22)}
+.brand-cn{font-size:19px;font-weight:800;letter-spacing:2px;color:#123b35}.brand-en{font-size:9px;letter-spacing:2.4px;color:#6d827e;margin-top:2px}.project-name{font-size:17px;font-weight:700;color:#264943}.project-tag{display:inline-block;margin-left:10px;padding:4px 9px;border-radius:6px;background:#e8f4f0;color:#08745f;font-size:11px;font-weight:700;border:1px solid #cde6de}
+.hero{position:relative;overflow:hidden;padding:38px 40px;border-radius:20px;color:white;margin:0 0 20px;background:radial-gradient(circle at 87% 12%,rgba(94,211,174,.24),transparent 30%),linear-gradient(118deg,#063a34 0%,#006b59 56%,#008c74 100%);box-shadow:0 16px 42px rgba(4,70,59,.18)}
+.hero:after{content:"";position:absolute;width:310px;height:310px;border:1px solid rgba(255,255,255,.1);border-radius:50%;right:-100px;top:-170px;box-shadow:0 0 0 44px rgba(255,255,255,.025),0 0 0 88px rgba(255,255,255,.018)}
+.hero h1{margin:0 0 12px;font-size:35px;line-height:1.25;letter-spacing:.5px;color:white}.hero p{margin:0;color:#d9eee8;font-size:16px;max-width:850px;line-height:1.8}.eyebrow{letter-spacing:2.4px;font-size:11px;color:#93dfc9;font-weight:700;margin-bottom:10px}.flow{display:flex;gap:8px;flex-wrap:wrap;margin-top:23px}.flow span{padding:7px 12px;border-radius:7px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.08);font-size:12px;color:#e7f7f2}
+.value-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:0 0 22px}.value-item{padding:16px 18px;background:white;border:1px solid var(--line);border-radius:13px;box-shadow:0 5px 18px rgba(19,77,67,.055)}.value-item small{display:block;color:#71847f;font-size:11px;margin-bottom:6px}.value-item strong{color:#174a41;font-size:15px}.value-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#00a37e;margin-right:7px;box-shadow:0 0 0 4px #e4f5ef}
+.section{display:flex;align-items:center;gap:11px;font-size:21px;font-weight:750;margin:23px 0 15px;color:#173d36}.step{display:inline-grid;place-items:center;min-width:32px;height:32px;padding:0 7px;border-radius:8px;color:white;background:linear-gradient(135deg,#009d80,#04715f);font-size:12px;box-shadow:0 6px 14px rgba(0,140,116,.18)}
+.card{padding:19px 21px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.96);box-shadow:0 7px 24px rgba(19,77,67,.06)}
+.formula{padding:20px;color:white;border-radius:14px;background:linear-gradient(135deg,#073e37,#08705f);min-height:110px;border-left:4px solid #d3b56d}.formula small{color:#aee7d5;letter-spacing:1.3px}.formula div{font-family:Consolas,monospace;font-size:23px;margin-top:18px;overflow-wrap:anywhere}
+.metric{padding:15px 17px;border-radius:13px;background:white;border:1px solid var(--line);box-shadow:0 5px 16px rgba(15,79,66,.045)}.metric small{color:#73847f;display:block;margin-bottom:5px}.metric strong{font-size:22px;color:#075f50;overflow-wrap:anywhere}
+.stButton>button{border:0;border-radius:9px;font-weight:700;min-height:44px;color:white;background:linear-gradient(100deg,#009b7d,#007461);box-shadow:0 7px 18px rgba(0,140,116,.20)}.stButton>button:hover{filter:brightness(1.04);color:white;border:0;transform:translateY(-1px)}
+[data-testid=stFileUploaderDropzone]{border:1.5px dashed #60aa99;border-radius:13px;background:#f6fbf9}
+[data-testid=stDataFrame]{border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+[data-baseweb=tab-list]{gap:4px;border-bottom:1px solid var(--line)}button[data-baseweb=tab]{padding:11px 16px;color:#526b66;font-weight:650}button[data-baseweb=tab][aria-selected=true]{color:#007863!important;border-bottom-color:#008c74!important}
+[data-baseweb=select]>div,[data-testid=stNumberInputContainer],textarea{border-color:#d7e6e1!important;border-radius:9px!important;background:#fbfdfc!important}
+[data-testid=stExpander]{background:rgba(255,255,255,.7);border:1px solid var(--line);border-radius:12px!important}
+[data-testid=stAlert]{border-radius:10px;border:1px solid #d7e9e3}
+.executive-note{margin-top:26px;padding:13px 16px;border-radius:10px;background:#f1f6f4;border-left:3px solid #008c74;color:#61736f;font-size:12px}
+@media(max-width:900px){.masthead{align-items:flex-start;gap:14px}.project-name{display:none}.hero{padding:28px 22px}.hero h1{font-size:27px}.value-grid{grid-template-columns:repeat(2,1fr)}}
+#MainMenu,footer{visibility:hidden}
+</style>""", unsafe_allow_html=True)
+
+
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+
+def _mathml_transformer():
+    xsl_path = Path(__file__).with_name("omml2mml.xsl")
+    if not xsl_path.exists():
+        raise FileNotFoundError("缺少 Word 公式转换文件 omml2mml.xsl")
+    return etree.XSLT(etree.parse(str(xsl_path)))
+
+
+def _paragraph_content(paragraph, transformer, formulas: list[str]) -> tuple[str, str]:
+    """Return LLM text and human preview while preserving inline OMML equations."""
+    llm_parts: list[str] = []
+    preview_parts: list[str] = []
+
+    def walk(node):
+        tag = etree.QName(node).localname
+        namespace = etree.QName(node).namespace
+        if namespace == M_NS and tag in {"oMath", "oMathPara"}:
+            # oMathPara contains oMath children; transform the outer object once.
+            transformed = transformer(node)
+            mathml = etree.tostring(transformed.getroot(), encoding="unicode")
+            formulas.append(mathml)
+            marker = f"[Word公式{len(formulas)}]"
+            preview_parts.append(marker)
+            llm_parts.append(f"{marker}<mathml>{mathml}</mathml>")
+            return
+        if namespace == W_NS and tag == "t":
+            value = node.text or ""
+            preview_parts.append(value)
+            llm_parts.append(value)
+            return
+        if namespace == W_NS and tag in {"tab", "br", "cr"}:
+            value = "\t" if tag == "tab" else "\n"
+            preview_parts.append(value)
+            llm_parts.append(value)
+            return
+        for child in node:
+            walk(child)
+
+    walk(paragraph)
+    return "".join(llm_parts).strip(), "".join(preview_parts).strip()
+
+
+def read_docx(raw: bytes) -> tuple[str, str, list[str]]:
+    """Extract ordinary text and native Word OMML equations in document order."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        xml = archive.read("word/document.xml")
+    root = etree.fromstring(xml)
+    transformer = _mathml_transformer()
+    formulas: list[str] = []
+    llm_blocks: list[str] = []
+    preview_blocks: list[str] = []
+    for paragraph in root.xpath("//w:body//w:p", namespaces={"w": W_NS}):
+        llm_text, preview_text = _paragraph_content(paragraph, transformer, formulas)
+        if llm_text:
+            llm_blocks.append(llm_text)
+            preview_blocks.append(preview_text)
+    return "\n".join(llm_blocks), "\n".join(preview_blocks), formulas
+
+
+def formula_label(extraction: dict | None) -> str:
+    fs = (extraction or {}).get("formulas", [])
+    return "  ·  ".join(str(f.get("latex") or f.get("name") or f.get("id")) for f in fs) or "未识别到公式"
+
+
+def _clean_latex(value: str) -> str:
+    return str(value or "").strip().strip("$")
+
+
+def _symbol_key(value: str) -> str:
+    return "".join(str(value or "").split())
+
+
+def code_symbol_mapping(code: dict | None) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for formula in (code or {}).get("formulas", []):
+        for item in formula.get("input_params", []) + formula.get("output_params", []):
+            symbol = item.get("symbol", "")
+            if symbol and item.get("python_name"):
+                mapping.setdefault(_symbol_key(symbol), item["python_name"])
+    return mapping
+
+
+def render_variable_table(rows: list[dict], python_names: dict[str, str]) -> None:
+    with st.container(height=350, border=True):
+        head = st.columns([1.25, 1.1, 1.25, 2.4])
+        for column, title in zip(head, ["政策符号", "Python变量", "名称", "含义"]):
+            column.markdown(f"**{title}**")
+        st.divider()
+        for row in rows:
+            columns = st.columns([1.25, 1.1, 1.25, 2.4])
+            symbol = _clean_latex(row.get("符号", ""))
+            columns[0].markdown(f"${symbol}$" if symbol else "—")
+            columns[1].code(python_names.get(_symbol_key(row.get("符号", "")), "—"), language=None)
+            columns[2].markdown(row.get("名称") or "—")
+            columns[3].markdown(row.get("含义") or "—")
+            st.markdown('<hr style="margin:.3rem 0;border:none;border-top:1px solid #edf1f7">', unsafe_allow_html=True)
+
+
+def render_code_mapping(formula: dict) -> None:
+    rows = []
+    for direction, key in [("输入", "input_params"), ("输出", "output_params")]:
+        for item in formula.get(key, []):
+            rows.append({
+                "方向": direction,
+                "政策符号": item.get("symbol", ""),
+                "Python变量": item.get("python_name", ""),
+                "含义": item.get("name", ""),
+            })
+    if rows:
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+
+def variables(code: dict) -> tuple[list[dict], list[dict]]:
+    ins, outs = {}, {}
+    for f in code.get("formulas", []):
+        for v in f.get("input_params", []): ins.setdefault(v["python_name"], v)
+        for v in f.get("output_params", []): outs[v["python_name"]] = v
+    return [v for k, v in ins.items() if k not in outs], list(outs.values())
+
+
+def values(low: float, high: float, step: float) -> list[float]:
+    if step <= 0 or high < low: return []
+    n = int(np.floor((high-low)/step + 1e-9)) + 1
+    result = [round(low+i*step, 12) for i in range(n)]
+    if result and result[-1] < high-step*1e-6: result.append(high)
+    return result
+
+
+def formula_subset(code: dict, target_id: str) -> dict:
+    """Return the target formula and all formulas it depends on."""
+    by_id = {f.get("id"): f for f in code.get("formulas", [])}
+    required: set[str] = set()
+
+    def visit(formula_id: str) -> None:
+        if formula_id in required or formula_id not in by_id:
+            return
+        required.add(formula_id)
+        for dependency in by_id[formula_id].get("dependencies", []):
+            visit(dependency)
+
+    visit(target_id)
+    return {"formulas": [f for f in code.get("formulas", []) if f.get("id") in required]}
+
+
+def scalar_result(item: Any) -> Any:
+    if isinstance(item, np.generic):
+        return item.item()
+    if isinstance(item, np.ndarray) and item.size == 1:
+        return item.reshape(-1)[0].item()
+    return item
+
+
+def run_sweep(
+    code: dict,
+    leaves: list[dict],
+    scan_name: str,
+    scan_values: list[float],
+    fixed: dict[str, Any],
+    random_config: dict | None = None,
+) -> pd.DataFrame:
+    rows = []
+    rng = np.random.default_rng((random_config or {}).get("seed", 2026))
+    scenario_count = int((random_config or {}).get("scenarios", 1))
+    for scan_value in scan_values:
+        for scenario in range(scenario_count):
+            current = dict(fixed)
+            current[scan_name] = scan_value
+            if random_config:
+                for random_variable in random_config["variables"]:
+                    random_name = random_variable["python_name"]
+                    base_value = float(fixed[random_name])
+                    standard_deviation = abs(base_value) * float(random_variable["std_percent"]) / 100.0
+                    current[random_name] = float(rng.normal(base_value, standard_deviation))
+            supplied = {}
+            for variable in leaves:
+                value = current[variable["python_name"]]
+                # Generated time-indexed formulas are vectorized. A one-point sweep is
+                # represented as a length-one series so t/t-1 code remains executable.
+                if variable.get("kind") == "array" and np.isscalar(value):
+                    value = [value]
+                supplied[variable.get("symbol") or variable["python_name"]] = value
+            result = Executor(InputProvider(supplied)).execute(code)
+            row: dict[str, Any] = {scan_name: scan_value}
+            if random_config:
+                row["随机场景"] = scenario + 1
+                for random_variable in random_config["variables"]:
+                    random_name = random_variable["python_name"]
+                    row[f"随机值_{random_name}"] = current[random_name]
+            for name, item in current.items():
+                if name != scan_name and not callable(item):
+                    row[name] = item
+            failures = [r for r in result.get("results", []) if not r.get("success")]
+            row["运行状态"] = "失败" if failures else "成功"
+            if failures: row["错误信息"] = "; ".join(str(r.get("error", "")) for r in failures)
+            for key, item in result.get("data", {}).items():
+                if key not in row and not callable(item):
+                    item = scalar_result(item)
+                    if np.isscalar(item): row[key] = item
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def suggested_value(variable: dict) -> float:
+    """Provide presentation-friendly defaults from variable semantics."""
+    blob = f"{variable.get('symbol', '')} {variable.get('name', '')}".lower()
+    if "lmp" in blob or "电价" in blob:
+        return 350.0
+    if "厂用电率" in blob or variable.get("python_name") == "d_i":
+        return 0.05
+    if "成本" in blob:
+        return 220.0
+    if "电量" in blob or "q_" in blob:
+        return 75.0
+    if "功率" in blob or "出力" in blob or "p_" in blob:
+        return 300.0
+    if str(variable.get("symbol", "")).startswith("M"):
+        return 1.0
+    return 1.0
+
+
+def make_time_series(base: float, mode: str, amplitude_percent: float, noise_percent: float, periods: int, phase: float, rng) -> np.ndarray:
+    index = np.arange(periods, dtype=float)
+    series = np.full(periods, float(base), dtype=float)
+    if mode in {"周期变化", "周期 + 随机"}:
+        series += abs(base) * amplitude_percent / 100.0 * np.sin(2 * np.pi * index / periods + phase)
+    if mode in {"随机波动", "周期 + 随机"}:
+        series += rng.normal(0.0, abs(base) * noise_percent / 100.0, periods)
+    if base >= 0:
+        series = np.maximum(series, 0.0)
+    return series
+
+
+def run_time_simulation(code: dict, leaves: list[dict], supplied_by_python: dict[str, Any], start_time, periods: int, interval_minutes: int) -> tuple[pd.DataFrame, list[str]]:
+    supplied = {
+        variable.get("symbol") or variable["python_name"]: supplied_by_python[variable["python_name"]]
+        for variable in leaves
+    }
+    execution = Executor(InputProvider(supplied)).execute(code)
+    failures = [f"{item.get('formula_id')}: {item.get('error')}" for item in execution.get("results", []) if not item.get("success")]
+    frame = pd.DataFrame({"时间": pd.date_range(start=start_time, periods=periods, freq=f"{interval_minutes}min")})
+    for name, item in execution.get("data", {}).items():
+        if callable(item):
+            continue
+        array = np.asarray(item)
+        if array.ndim == 0 or array.size == 1:
+            frame[name] = scalar_result(array)
+        elif array.size == periods:
+            frame[name] = array.reshape(-1)
+    return frame, failures
+
+
+def style_chart(fig):
+    """Apply the restrained State Grid presentation theme to Plotly figures."""
+    fig.update_layout(
+        font=dict(family="Microsoft YaHei, Arial", color="#38524d", size=12),
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#ffffff",
+        title_font=dict(color="#173d36", size=18),
+        legend=dict(bgcolor="rgba(255,255,255,.86)", bordercolor="#dbe8e4", borderwidth=1),
+    )
+    fig.update_xaxes(gridcolor="#e8efed", linecolor="#cbdad6", zerolinecolor="#cbdad6")
+    fig.update_yaxes(gridcolor="#e8efed", linecolor="#cbdad6", zerolinecolor="#cbdad6")
+    return fig
+
+
+for key, default in {"text":"","preview":"","word_formulas":[],"file":"","fingerprint":"","extraction":None,"code":None,"result":None,"simulation_meta":{},"time_result":None,"time_meta":{},"baseline":None}.items():
+    st.session_state.setdefault(key, default)
+
+with st.sidebar:
+    st.markdown("## 电力政策智算平台")
+    st.caption("Policy Intelligence & Simulation")
+    st.divider()
+    st.markdown("#### 任务进度")
+    for label, done in [("上传政策文件",st.session_state.text),("识别公式变量",st.session_state.extraction),("生成计算代码",st.session_state.code),("完成参数仿真",isinstance(st.session_state.result,pd.DataFrame))]:
+        st.markdown(f"{'●' if done else '○'} &nbsp; {label}")
+    st.divider()
+    st.markdown("#### 智能引擎")
+    st.markdown(f"**{config.LLM_MODEL}**")
+    st.caption("DeepSeek · 结构化规则解析")
+    st.success("模型服务正常") if config.is_llm_configured() else st.error("模型服务未配置")
+    st.divider()
+    if st.button("重置当前演示",use_container_width=True):
+        for k in list(st.session_state): del st.session_state[k]
+        st.rerun()
+
+formula_count = len((st.session_state.extraction or {}).get("formulas", []))
+service_status = "运行正常" if config.is_llm_configured() else "待配置"
+st.markdown(
+    f"""
+<div class="masthead">
+  <div class="brand"><div class="brand-mark">电</div><div><div class="brand-cn">国家电网</div><div class="brand-en">STATE GRID</div></div></div>
+  <div class="project-name">电力交易政策智能仿真平台 <span class="project-tag">内部演示</span></div>
+</div>
+<div class="hero">
+  <div class="eyebrow">DIGITAL POLICY COMPUTATION · 政策规则数字化验证</div>
+  <h1>让政策规则可识别、可执行、可仿真</h1>
+  <p>面向电力交易政策计算场景，自动完成 Word 规则解析、数学公式识别、Python 代码生成与多场景量化分析，为政策研判和业务验证提供直观依据。</p>
+  <div class="flow"><span>政策文件接入</span><span>公式与变量识别</span><span>计算规则代码化</span><span>参数敏感性分析</span><span>时序场景仿真</span><span>政策版本对比</span></div>
+</div>
+<div class="value-grid">
+  <div class="value-item"><small>当前识别成果</small><strong><span class="value-dot"></span>{formula_count} 个计算公式</strong></div>
+  <div class="value-item"><small>智能解析引擎</small><strong><span class="value-dot"></span>DeepSeek</strong></div>
+  <div class="value-item"><small>分析能力</small><strong><span class="value-dot"></span>敏感性 · 时序 · 对比</strong></div>
+  <div class="value-item"><small>系统状态</small><strong><span class="value-dot"></span>{service_status}</strong></div>
+</div>
+""",
+    unsafe_allow_html=True,
+)
+
+build_tab, sim_tab, time_tab, compare_tab = st.tabs(["政策解析与代码生成","参数敏感性","时序仿真","政策版本对比"])
+with build_tab:
+    st.markdown('<div class="section"><span class="step">01</span>上传政策文件</div>',unsafe_allow_html=True)
+    c1,c2=st.columns([1.55,1],gap="large")
+    with c1:
+        uploaded=st.file_uploader("上传 Word",type=["docx"],label_visibility="collapsed")
+        if uploaded:
+            raw=uploaded.getvalue(); fp=hashlib.sha256(raw).hexdigest()[:16] + "-omml-v1"
+            if fp != st.session_state.fingerprint:
+                try: text, preview, word_formulas=read_docx(raw)
+                except Exception as exc: st.error(f"Word 文件读取失败：{exc}")
+                else:
+                    if not text: st.warning("没有读取到可解析的文字。")
+                    else:
+                        if isinstance(st.session_state.result,pd.DataFrame):
+                            st.session_state.baseline={"file":st.session_state.file,"formula":formula_label(st.session_state.extraction),"data":st.session_state.result.copy()}
+                        st.session_state.update(text=text,preview=preview,word_formulas=word_formulas,file=uploaded.name,fingerprint=fp,extraction=None,code=None,result=None,simulation_meta={},time_result=None,time_meta={})
+                        st.success(f"已读取 {uploaded.name}，检测到 {len(word_formulas)} 个 Word 公式。")
+    with c2: st.markdown('<div class="card"><b>适用文件</b><br><span style="color:#65758b;font-size:13px">包含明确公式、输入输出变量及变量释义的政策条款。当前 Demo 不处理隐含规则推导和市场博弈。</span></div>',unsafe_allow_html=True)
+    if st.session_state.text:
+        with st.expander("查看提取的政策原文"):
+            st.text_area("原文",st.session_state.preview,height=220,label_visibility="collapsed")
+            if st.session_state.word_formulas:
+                st.caption(f"已从 Word OMML 数学对象中提取 {len(st.session_state.word_formulas)} 个公式；标记位置与上方原文一致。")
+                with st.expander("预览 Word 原始公式", expanded=False):
+                    for index, mathml in enumerate(st.session_state.word_formulas, 1):
+                        st.markdown(f"**公式 {index}**")
+                        st.markdown(mathml, unsafe_allow_html=True)
+        if st.button("✨ 使用 DeepSeek 解析政策并生成代码",use_container_width=True):
+            try:
+                with st.status("正在理解政策规则…",expanded=True) as status:
+                    llm=OpenAICompatClient(); st.write("识别公式、变量与依赖关系")
+                    ext=Extractor(llm).extract(st.session_state.text); st.write("校验计算顺序")
+                    processed=Processor().process(ext); st.write("生成可执行 Python 代码")
+                    st.session_state.extraction=ext; st.session_state.code=CodeGenerator(llm).generate(processed)
+                    status.update(label="解析与代码生成完成",state="complete",expanded=False)
+            except Exception as exc: st.error(f"处理失败：{type(exc).__name__}: {exc}")
+    if st.session_state.code:
+        st.markdown('<div class="section"><span class="step">02</span>规则识别结果</div>',unsafe_allow_html=True)
+        left,right=st.columns(2,gap="large"); fs=st.session_state.extraction.get("formulas",[])
+        with left:
+            st.markdown(f'<div class="formula"><small>识别到 {len(fs)} 个计算公式</small></div>',unsafe_allow_html=True)
+            if fs:
+                selected_index = st.selectbox("选择公式", range(len(fs)), format_func=lambda i: f"{fs[i].get('id', i+1)} · {fs[i].get('name', '计算公式')}", key="rule_formula_index")
+                latex = _clean_latex(fs[selected_index].get("latex") or "")
+                try:
+                    st.latex(latex)
+                except Exception:
+                    st.code(latex, language=None)
+        rows=[{"符号":v.get("symbol",""),"名称":v.get("name",""),"含义":v.get("description",""),"角色":v.get("role","")} for f in fs for v in f.get("variables",[])]
+        unique_rows = list({_symbol_key(row["符号"]): row for row in rows if row["符号"]}.values())
+        with right: render_variable_table(unique_rows, code_symbol_mapping(st.session_state.code))
+        st.markdown('<div class="section"><span class="step">03</span>自动生成的 Python 代码</div>',unsafe_allow_html=True)
+        code_fs=st.session_state.code.get("formulas",[])
+        source_by_id = {f.get("id"): f for f in fs}
+        if code_fs:
+            selected_code_index = st.selectbox(
+                "选择需要查看的代码公式",
+                range(len(code_fs)),
+                format_func=lambda i: f"{code_fs[i].get('id', i+1)} · {source_by_id.get(code_fs[i].get('id'), {}).get('name', '计算公式')} · {code_fs[i].get('entry_function', '')}",
+                key="code_formula_index",
+            )
+            generated = code_fs[selected_code_index]
+            source = source_by_id.get(generated.get("id"), {})
+            meta1, meta2, meta3 = st.columns(3)
+            meta1.markdown(f'<div class="metric"><small>公式 ID</small><strong style="font-size:16px">{generated.get("id", "—")}</strong></div>', unsafe_allow_html=True)
+            meta2.markdown(f'<div class="metric"><small>政策公式名称</small><strong style="font-size:16px">{source.get("name", "—")}</strong></div>', unsafe_allow_html=True)
+            meta3.markdown(f'<div class="metric"><small>Python 入口函数</small><strong style="font-size:16px">{generated.get("entry_function", "—")}</strong></div>', unsafe_allow_html=True)
+            st.markdown("**对应的政策公式**")
+            st.latex(_clean_latex(source.get("latex", "")))
+            with st.expander("查看政策符号与 Python 变量映射", expanded=True):
+                render_code_mapping(generated)
+            st.code(generated.get("code", ""), language="python", line_numbers=True)
+
+with sim_tab:
+    if not st.session_state.code: st.info("请先上传文件并完成政策解析。",icon="ℹ️")
+    else:
+        all_code = st.session_state.code.get("formulas", [])
+        source_by_id = {f.get("id"): f for f in (st.session_state.extraction or {}).get("formulas", [])}
+        st.markdown('<div class="section"><span class="step">04</span>选择仿真公式与参数</div>',unsafe_allow_html=True)
+        target_index = st.selectbox(
+            "目标政策公式",
+            range(len(all_code)),
+            format_func=lambda i: f"{all_code[i].get('id')} · {source_by_id.get(all_code[i].get('id'), {}).get('name', '计算公式')}",
+            key="simulation_formula_index",
+        )
+        target = all_code[target_index]
+        source = source_by_id.get(target.get("id"), {})
+        st.markdown('<div class="card"><b>当前仿真公式</b></div>', unsafe_allow_html=True)
+        st.latex(_clean_latex(source.get("latex", "")))
+
+        selected_code = formula_subset(st.session_state.code, target.get("id"))
+        leaves, all_outputs = variables(selected_code)
+        target_outputs = target.get("output_params", [])
+        output_index = st.selectbox(
+            "观察结果指标",
+            range(len(target_outputs)),
+            format_func=lambda i: f"{target_outputs[i].get('name') or target_outputs[i].get('python_name')} · {target_outputs[i].get('symbol', '')}",
+            key=f"simulation_output_{target.get('id')}",
+        ) if target_outputs else None
+        selected_output = target_outputs[output_index] if target_outputs else {}
+
+        numeric_leaves = [v for v in leaves if v.get("kind") != "function"]
+        if not numeric_leaves:
+            st.warning("该公式没有可用于横轴扫描的数值输入变量。")
+            scan_variable = None
+        else:
+            scan_index = st.selectbox(
+                "横轴扫描变量（仅此变量按范围变化）",
+                range(len(numeric_leaves)),
+                format_func=lambda i: f"{numeric_leaves[i].get('name') or numeric_leaves[i].get('python_name')} · {numeric_leaves[i].get('symbol', '')}",
+                key=f"simulation_scan_{target.get('id')}",
+            )
+            scan_variable = numeric_leaves[scan_index]
+
+        fixed_inputs: dict[str, Any] = {}
+        scan_range = {"low": 0.0, "high": 1.0, "step": 0.1}
+        if scan_variable:
+            st.markdown("#### 横轴变量范围")
+            r1, r2, r3 = st.columns(3)
+            scan_name = scan_variable["python_name"]
+            scan_range = {
+                "low": r1.number_input("最小值", value=0.0, key=f"sim_lo_{target.get('id')}_{scan_name}", format="%.6f"),
+                "high": r2.number_input("最大值", value=1.0, key=f"sim_hi_{target.get('id')}_{scan_name}", format="%.6f"),
+                "step": r3.number_input("步长", value=0.1, min_value=0.000001, key=f"sim_step_{target.get('id')}_{scan_name}", format="%.6f"),
+            }
+            st.caption(f"横轴：{scan_variable.get('name') or scan_name}　政策符号：{scan_variable.get('symbol', '')}　Python变量：{scan_name}")
+
+        fixed_leaves = [v for v in leaves if not scan_variable or v["python_name"] != scan_variable["python_name"]]
+        if fixed_leaves:
+            st.markdown("#### 其他输入参数（仿真期间保持固定）")
+            cols = st.columns(min(3, max(1, len(fixed_leaves))))
+            for i, variable in enumerate(fixed_leaves):
+                name = variable["python_name"]
+                label = variable.get("name") or variable.get("symbol") or name
+                with cols[i % len(cols)]:
+                    with st.container(border=True):
+                        st.markdown(f"**{label}**")
+                        symbol = _clean_latex(variable.get("symbol", ""))
+                        if symbol: st.markdown(f"${symbol}$")
+                        st.caption(f"Python变量：{name}")
+                        if variable.get("kind") == "function":
+                            st.caption("函数形式：C(P) = a + bP")
+                            a_value = st.number_input("常数项 a", value=100.0, key=f"sim_a_{target.get('id')}_{name}")
+                            b_value = st.number_input("一次项 b", value=0.4, key=f"sim_b_{target.get('id')}_{name}")
+                            fixed_inputs[name] = lambda p, a=a_value, b=b_value: a + b * np.asarray(p, dtype=float)
+                        else:
+                            fixed_inputs[name] = st.number_input("固定值", value=1.0, key=f"sim_fixed_{target.get('id')}_{name}", format="%.6f")
+
+        st.markdown("#### 仿真方式")
+        simulation_mode = st.radio(
+            "选择计算方式",
+            ["确定性参数扫描", "多参数随机扰动（Monte Carlo）"],
+            horizontal=True,
+            key=f"simulation_mode_{target.get('id')}",
+        )
+        random_config = None
+        random_candidates = [v for v in fixed_leaves if v.get("kind") != "function"]
+        scenario_count = 1
+        if simulation_mode == "多参数随机扰动（Monte Carlo）":
+            if not random_candidates:
+                st.warning("当前公式没有可随机扰动的固定数值参数；请将其他变量设为横轴，或选择包含更多输入的公式。")
+            else:
+                random_names = st.multiselect(
+                    "选择同时随机变化的参数（可多选）",
+                    options=[v["python_name"] for v in random_candidates],
+                    format_func=lambda name: next((v.get("name") or name for v in random_candidates if v["python_name"] == name), name),
+                    default=[random_candidates[0]["python_name"]],
+                    key=f"random_variables_{target.get('id')}",
+                )
+                random_variables = []
+                if random_names:
+                    st.markdown("**分别设置各参数的波动标准差**")
+                    std_columns = st.columns(min(3, len(random_names)))
+                    for index, random_name in enumerate(random_names):
+                        variable = next(v for v in random_candidates if v["python_name"] == random_name)
+                        with std_columns[index % len(std_columns)]:
+                            std_percent = st.number_input(
+                                f"{variable.get('name') or random_name}（%）",
+                                min_value=0.1,
+                                max_value=100.0,
+                                value=10.0,
+                                step=1.0,
+                                key=f"random_std_{target.get('id')}_{random_name}",
+                            )
+                        random_variables.append({
+                            "python_name": random_name,
+                            "name": variable.get("name") or random_name,
+                            "std_percent": std_percent,
+                        })
+                    mc1, mc2 = st.columns(2)
+                    scenario_count = int(mc1.number_input("随机场景数", min_value=5, max_value=100, value=20, step=5, key=f"random_scenarios_{target.get('id')}"))
+                    random_seed = int(mc2.number_input("随机种子", min_value=0, value=2026, step=1, key=f"random_seed_{target.get('id')}"))
+                    random_config = {
+                        "variables": random_variables,
+                        "scenarios": scenario_count,
+                        "seed": random_seed,
+                    }
+                    st.caption("每个横轴点都会对所有选中参数联合采样；目前按相互独立的正态分布处理，随机种子相同时结果可复现。")
+
+        sweep_values = values(**scan_range) if scan_variable else []
+        total_points = len(sweep_values) * scenario_count
+        dependency_count = max(0, len(selected_code.get("formulas", [])) - 1)
+        a, b, c = st.columns(3)
+        for col, label, value in [(a, "依赖公式", dependency_count), (b, "总计算次数", total_points), (c, "目标输出", selected_output.get("python_name", "—"))]:
+            col.markdown(f'<div class="metric"><small>{label}</small><strong style="font-size:18px">{value}</strong></div>', unsafe_allow_html=True)
+        st.write("")
+        disabled = not scan_variable or not selected_output or not sweep_values or total_points > 5000 or (simulation_mode == "多参数随机扰动（Monte Carlo）" and not random_config)
+        if total_points > 5000:
+            st.warning("总计算次数超过 5,000，请减少场景数、增大步长或缩小范围。")
+        if st.button("▶ 运行并生成曲线", disabled=disabled, use_container_width=True):
+            try:
+                with st.spinner(f"正在执行目标公式及 {dependency_count} 个依赖公式…"):
+                    st.session_state.result = run_sweep(selected_code, leaves, scan_variable["python_name"], sweep_values, fixed_inputs, random_config)
+                    st.session_state.simulation_meta = {
+                        "formula_id": target.get("id"),
+                        "formula_name": source.get("name", target.get("id")),
+                        "x": scan_variable["python_name"],
+                        "x_name": scan_variable.get("name") or scan_variable["python_name"],
+                        "y": selected_output.get("python_name"),
+                        "y_name": selected_output.get("name") or selected_output.get("python_name"),
+                        "mode": simulation_mode,
+                        "random_variable": "、".join(v["name"] for v in (random_config or {}).get("variables", [])),
+                    }
+            except Exception as exc: st.error(f"仿真失败：{type(exc).__name__}: {exc}")
+        if isinstance(st.session_state.result,pd.DataFrame):
+            df=st.session_state.result; st.markdown('<div class="section"><span class="step">05</span>计算结果与趋势分析</div>',unsafe_allow_html=True)
+            st.success(f"计算完成：共 {len(df):,} 组参数。")
+            dt,ct=st.tabs(["结果数据表","交互式趋势图"])
+            with dt:
+                st.dataframe(df,use_container_width=True,height=430,hide_index=True)
+                st.download_button("下载 CSV 结果",df.to_csv(index=False).encode("utf-8-sig"),"simulation_results.csv","text/csv")
+            with ct:
+                meta = st.session_state.get("simulation_meta", {})
+                x, y = meta.get("x"), meta.get("y")
+                if x in df.columns and y in df.columns:
+                    chart_df = df[df.get("运行状态", "成功") == "成功"].sort_values(x)
+                    if meta.get("mode") == "多参数随机扰动（Monte Carlo）" and "随机场景" in chart_df.columns:
+                        aggregate = chart_df.groupby(x)[y].agg(
+                            mean="mean",
+                            p10=lambda s: s.quantile(0.10),
+                            p90=lambda s: s.quantile(0.90),
+                        ).reset_index()
+                        fig = go.Figure()
+                        for scenario, scenario_df in chart_df.groupby("随机场景"):
+                            fig.add_trace(go.Scatter(x=scenario_df[x], y=scenario_df[y], mode="lines", line=dict(color="rgba(0,140,116,.13)", width=1), name=f"场景 {scenario}", showlegend=False, hoverinfo="skip"))
+                        fig.add_trace(go.Scatter(x=aggregate[x], y=aggregate["p90"], mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
+                        fig.add_trace(go.Scatter(x=aggregate[x], y=aggregate["p10"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(0,140,116,.18)", name="P10–P90 区间"))
+                        fig.add_trace(go.Scatter(x=aggregate[x], y=aggregate["mean"], mode="lines+markers", line=dict(color="#008c74", width=3), marker=dict(size=6, color="#c9a75d"), name="场景均值"))
+                        chart_title = f"随机扰动 {meta.get('random_variable', '')}：均值与 P10–P90 区间"
+                    else:
+                        fig = px.line(chart_df, x=x, y=y, markers=True, template="plotly_white", color_discrete_sequence=["#008c74"])
+                        fig.update_traces(line=dict(width=3), marker=dict(size=7))
+                        chart_title = f"{meta.get('formula_name', '')}：{meta.get('y_name', y)} 随 {meta.get('x_name', x)} 的变化"
+                    fig.update_layout(template="plotly_white", height=520, title=chart_title, xaxis_title=meta.get("x_name", x), yaxis_title=meta.get("y_name", y), hovermode="x unified", margin=dict(l=20,r=20,t=60,b=20))
+                    st.plotly_chart(style_chart(fig),use_container_width=True)
+                else: st.warning("目标输出没有形成可绘制的数值结果，请检查生成代码和参数。")
+
+with time_tab:
+    if not st.session_state.code:
+        st.info("请先上传文件并完成政策解析。", icon="ℹ️")
+    else:
+        all_code = st.session_state.code.get("formulas", [])
+        source_by_id = {f.get("id"): f for f in (st.session_state.extraction or {}).get("formulas", [])}
+        st.markdown('<div class="section"><span class="step">T1</span>选择时序仿真目标</div>', unsafe_allow_html=True)
+        target_index = st.selectbox(
+            "目标政策公式",
+            range(len(all_code)),
+            format_func=lambda i: f"{all_code[i].get('id')} · {source_by_id.get(all_code[i].get('id'), {}).get('name', '计算公式')}",
+            key="time_formula_index",
+        )
+        target = all_code[target_index]
+        source = source_by_id.get(target.get("id"), {})
+        selected_code = formula_subset(st.session_state.code, target.get("id"))
+        leaves, _ = variables(selected_code)
+        target_outputs = target.get("output_params", [])
+        output_index = st.selectbox(
+            "观察结果指标",
+            range(len(target_outputs)),
+            format_func=lambda i: f"{target_outputs[i].get('name') or target_outputs[i].get('python_name')} · {target_outputs[i].get('symbol', '')}",
+            key=f"time_output_{target.get('id')}",
+        ) if target_outputs else None
+        selected_output = target_outputs[output_index] if target_outputs else {}
+        st.latex(_clean_latex(source.get("latex", "")))
+
+        st.markdown('<div class="section"><span class="step">T2</span>设置时间轴与输入序列</div>', unsafe_allow_html=True)
+        time1, time2, time3, time4 = st.columns(4)
+        start_date = time1.date_input("开始日期", value=pd.Timestamp.now().date(), key=f"time_start_{target.get('id')}")
+        interval_minutes = int(time2.selectbox("时间间隔", [5, 15, 30, 60], index=1, format_func=lambda value: f"{value} 分钟", key=f"time_interval_{target.get('id')}"))
+        periods = int(time3.number_input("时段数量", min_value=2, max_value=1000, value=96, step=1, key=f"time_periods_{target.get('id')}"))
+        random_seed = int(time4.number_input("随机种子", min_value=0, value=2026, step=1, key=f"time_seed_{target.get('id')}"))
+        timestamps = pd.date_range(start=pd.Timestamp(start_date), periods=periods, freq=f"{interval_minutes}min")
+        rng = np.random.default_rng(random_seed)
+        supplied_by_python: dict[str, Any] = {}
+        preview_data: dict[str, Any] = {"时间": timestamps}
+
+        input_columns = st.columns(min(3, max(1, len(leaves))))
+        for index, variable in enumerate(leaves):
+            name = variable["python_name"]
+            label = variable.get("name") or variable.get("symbol") or name
+            with input_columns[index % len(input_columns)]:
+                with st.container(border=True):
+                    st.markdown(f"**{label}**")
+                    symbol = _clean_latex(variable.get("symbol", ""))
+                    if symbol:
+                        st.markdown(f"${symbol}$")
+                    st.caption(f"Python变量：{name} · 类型：{variable.get('kind', 'scalar')}")
+                    if variable.get("kind") == "function":
+                        st.caption("函数形式：C(P) = a + bP")
+                        a_value = st.number_input("常数项 a", value=100.0, key=f"time_a_{target.get('id')}_{name}")
+                        b_value = st.number_input("一次项 b", value=0.4, key=f"time_b_{target.get('id')}_{name}")
+                        supplied_by_python[name] = lambda p, a=a_value, b=b_value: a + b * np.asarray(p, dtype=float)
+                        continue
+
+                    default_mode = "周期 + 随机" if variable.get("kind") == "array" else "固定值"
+                    mode = st.selectbox(
+                        "序列类型",
+                        ["固定值", "周期变化", "随机波动", "周期 + 随机"],
+                        index=["固定值", "周期变化", "随机波动", "周期 + 随机"].index(default_mode),
+                        key=f"time_mode_{target.get('id')}_{name}",
+                    )
+                    base = st.number_input("基准值", value=suggested_value(variable), key=f"time_base_{target.get('id')}_{name}", format="%.6f")
+                    amplitude = 0.0
+                    noise = 0.0
+                    if mode in {"周期变化", "周期 + 随机"}:
+                        amplitude = st.number_input("周期振幅（%）", min_value=0.0, max_value=100.0, value=10.0, step=1.0, key=f"time_amp_{target.get('id')}_{name}")
+                    if mode in {"随机波动", "周期 + 随机"}:
+                        noise = st.number_input("随机标准差（%）", min_value=0.0, max_value=100.0, value=3.0, step=1.0, key=f"time_noise_{target.get('id')}_{name}")
+                    if mode == "固定值" and variable.get("kind") != "array":
+                        supplied_by_python[name] = base
+                        preview_data[name] = np.full(periods, base)
+                    else:
+                        series = make_time_series(base, mode, amplitude, noise, periods, index * 0.65, rng)
+                        supplied_by_python[name] = series.tolist()
+                        preview_data[name] = series
+
+        preview_frame = pd.DataFrame(preview_data)
+        preview_columns = [column for column in preview_frame.columns if column != "时间"]
+        with st.expander("预览输入参数时间序列", expanded=False):
+            if preview_columns:
+                preview_choice = st.multiselect("选择预览变量", preview_columns, default=preview_columns[:min(3, len(preview_columns))], key=f"time_preview_{target.get('id')}")
+                if preview_choice:
+                    preview_long = preview_frame.melt(id_vars="时间", value_vars=preview_choice, var_name="变量", value_name="值")
+                    preview_fig = px.line(preview_long, x="时间", y="值", color="变量", template="plotly_white")
+                    preview_fig.update_layout(height=390, margin=dict(l=20, r=20, t=20, b=20), hovermode="x unified")
+                    st.plotly_chart(style_chart(preview_fig), use_container_width=True)
+
+        dependency_count = max(0, len(selected_code.get("formulas", [])) - 1)
+        info1, info2, info3 = st.columns(3)
+        for column, label, value in [(info1, "时段数量", periods), (info2, "依赖公式", dependency_count), (info3, "目标输出", selected_output.get("python_name", "—"))]:
+            column.markdown(f'<div class="metric"><small>{label}</small><strong style="font-size:18px">{value}</strong></div>', unsafe_allow_html=True)
+        st.write("")
+        if st.button("▶ 运行时序仿真", disabled=not selected_output, use_container_width=True):
+            try:
+                with st.spinner(f"正在计算 {periods} 个时段…"):
+                    time_result, failures = run_time_simulation(selected_code, leaves, supplied_by_python, pd.Timestamp(start_date), periods, interval_minutes)
+                    st.session_state.time_result = time_result
+                    st.session_state.time_meta = {
+                        "formula_id": target.get("id"),
+                        "formula_name": source.get("name", target.get("id")),
+                        "y": selected_output.get("python_name"),
+                        "y_name": selected_output.get("name") or selected_output.get("python_name"),
+                        "failures": failures,
+                    }
+            except Exception as exc:
+                st.error(f"时序仿真失败：{type(exc).__name__}: {exc}")
+
+        if isinstance(st.session_state.time_result, pd.DataFrame):
+            time_df = st.session_state.time_result
+            time_meta = st.session_state.time_meta
+            st.markdown('<div class="section"><span class="step">T3</span>时序计算结果</div>', unsafe_allow_html=True)
+            if time_meta.get("failures"):
+                st.error("；".join(time_meta["failures"]))
+            y_name = time_meta.get("y")
+            result_tab, data_tab = st.tabs(["时序结果曲线", "时序数据表"])
+            with result_tab:
+                if y_name in time_df.columns:
+                    fig = px.line(time_df, x="时间", y=y_name, markers=True, template="plotly_white", color_discrete_sequence=["#008c74"])
+                    fig.update_traces(line=dict(width=2.7), marker=dict(size=4))
+                    fig.update_layout(height=540, title=f"{time_meta.get('formula_name')}：{time_meta.get('y_name')} 时序变化", xaxis_title="时间", yaxis_title=time_meta.get("y_name"), hovermode="x unified", margin=dict(l=20, r=20, t=60, b=20))
+                    st.plotly_chart(style_chart(fig), use_container_width=True)
+                else:
+                    st.warning("目标输出没有形成完整时间序列，请检查生成代码和输入参数。")
+            with data_tab:
+                st.dataframe(time_df, use_container_width=True, height=430, hide_index=True)
+                st.download_button("下载时序 CSV", time_df.to_csv(index=False).encode("utf-8-sig"), "time_simulation_results.csv", "text/csv")
+
+with compare_tab:
+    base=st.session_state.baseline; cur=st.session_state.result
+    if not base or not isinstance(cur,pd.DataFrame): st.info("完成一次仿真后上传修改版政策并再次仿真，即可自动生成政策版本对比。",icon="↔️")
+    else:
+        st.markdown('<div class="section"><span class="step">06</span>政策变化影响对比</div>',unsafe_allow_html=True)
+        a,b=st.columns(2); a.markdown(f'<div class="card"><b>基准政策</b><br>{base["file"]}<br><code>{base["formula"]}</code></div>',unsafe_allow_html=True); b.markdown(f'<div class="card"><b>当前政策</b><br>{st.session_state.file}<br><code>{formula_label(st.session_state.extraction)}</code></div>',unsafe_allow_html=True)
+        old=base["data"]; common=[c for c in cur.select_dtypes(include=np.number).columns if c in old.select_dtypes(include=np.number).columns]
+        if len(common)>=2:
+            x=st.selectbox("对比横轴",common); y=st.selectbox("对比指标",[c for c in common if c!=x]); fig=go.Figure()
+            fig.add_trace(go.Scatter(x=old[x],y=old[y],mode="lines+markers",name="基准政策",line=dict(color="#8a9a96",width=2))); fig.add_trace(go.Scatter(x=cur[x],y=cur[y],mode="lines+markers",name="当前政策",line=dict(color="#008c74",width=3)))
+            fig.update_layout(template="plotly_white",height=520,title="政策调整前后结果曲线",hovermode="x unified"); st.plotly_chart(style_chart(fig),use_container_width=True)
+        else: st.warning("两个版本没有足够的同名数值字段。")
+
+st.markdown(
+    '<div class="executive-note"><b>演示说明</b>　系统用于验证电力交易政策计算规则的自动识别、代码化与场景分析能力。模型生成结果须经业务专家复核，不作为正式交易结算依据。</div>',
+    unsafe_allow_html=True,
+)
