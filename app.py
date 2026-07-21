@@ -430,7 +430,7 @@ with build_tab:
                     if not text: st.warning("没有读取到可解析的文字。")
                     else:
                         if isinstance(st.session_state.time_result,pd.DataFrame):
-                            st.session_state.baseline={"file":st.session_state.file,"formula":formula_label(st.session_state.extraction),"formulas":formula_entries(st.session_state.extraction),"data":st.session_state.time_result.copy()}
+                            st.session_state.baseline={"file":st.session_state.file,"formula":formula_label(st.session_state.extraction),"formulas":formula_entries(st.session_state.extraction),"time_meta":dict(st.session_state.time_meta),"data":st.session_state.time_result.copy()}
                         st.session_state.update(text=text,preview=preview,word_formulas=word_formulas,file=uploaded.name,fingerprint=fp,extraction=None,code=None,result=None,simulation_meta={},time_result=None,time_meta={})
                         st.success(f"已读取 {uploaded.name}，检测到 {len(word_formulas)} 个 Word 公式。")
     with c2: st.markdown('<div class="card"><b>适用文件</b><br><span style="color:#65758b;font-size:13px">包含明确公式、输入输出变量及变量释义的政策条款。当前 Demo 不处理隐含规则推导和市场博弈。</span></div>',unsafe_allow_html=True)
@@ -807,17 +807,55 @@ with compare_tab:
     if not base or not isinstance(cur,pd.DataFrame): st.info("完成一次时序仿真后上传修改版政策并再次运行时序仿真，即可自动生成政策版本对比。",icon="↔️")
     else:
         st.markdown('<div class="section"><span class="step">06</span>政策变化影响对比</div>',unsafe_allow_html=True)
+        base_meta = base.get("time_meta", {})
+        current_meta = st.session_state.time_meta or {}
+        base_formulas = base.get("formulas", [])
+        current_formulas = formula_entries(st.session_state.extraction)
+        base_formula_id = base_meta.get("formula_id")
+        current_formula_id = current_meta.get("formula_id")
+        base_selected_formulas = [item for item in base_formulas if item.get("id") == base_formula_id] or base_formulas
+        current_selected_formulas = [item for item in current_formulas if item.get("id") == current_formula_id] or current_formulas
         a,b=st.columns(2, gap="large")
         with a:
-            render_policy_formula_panel("基准政策", base.get("file", ""), base.get("formulas", []), "compare_base_formula", base.get("formula", ""))
+            render_policy_formula_panel("基准政策", base.get("file", ""), base_selected_formulas, "compare_base_formula", base.get("formula", ""))
+            if base_meta:
+                st.caption(f"时序仿真结果：{base_meta.get('formula_name', '计算公式')} · {base_meta.get('y_name') or base_meta.get('y', '目标输出')}")
         with b:
-            render_policy_formula_panel("当前政策", st.session_state.file, formula_entries(st.session_state.extraction), "compare_current_formula", formula_label(st.session_state.extraction))
-        old=base["data"]; common=[c for c in cur.select_dtypes(include=np.number).columns if c in old.select_dtypes(include=np.number).columns]
-        if len(common)>=2:
-            x=st.selectbox("对比横轴",common); y=st.selectbox("对比指标",[c for c in common if c!=x]); fig=go.Figure()
-            fig.add_trace(go.Scatter(x=old[x],y=old[y],mode="lines+markers",name="基准政策",line=dict(color="#8a9a96",width=2))); fig.add_trace(go.Scatter(x=cur[x],y=cur[y],mode="lines+markers",name="当前政策",line=dict(color="#008c74",width=3)))
-            fig.update_layout(template="plotly_white",height=520,title="政策调整前后结果曲线",hovermode="x unified"); st.plotly_chart(style_chart(fig),use_container_width=True)
-        else: st.warning("两个版本没有足够的同名数值字段。")
+            render_policy_formula_panel("当前政策", st.session_state.file, current_selected_formulas, "compare_current_formula", formula_label(st.session_state.extraction))
+            if current_meta:
+                st.caption(f"时序仿真结果：{current_meta.get('formula_name', '计算公式')} · {current_meta.get('y_name') or current_meta.get('y', '目标输出')}")
+
+        old=base["data"]
+        old_numeric = list(old.select_dtypes(include=np.number).columns)
+        current_numeric = list(cur.select_dtypes(include=np.number).columns)
+        old_y = base_meta.get("y") if base_meta.get("y") in old.columns else (old_numeric[-1] if old_numeric else None)
+        current_y = current_meta.get("y") if current_meta.get("y") in cur.columns else (current_numeric[-1] if current_numeric else None)
+        if "时间" in old.columns and "时间" in cur.columns and old_y and current_y:
+            if len(old) != len(cur) or not pd.Series(old["时间"]).reset_index(drop=True).equals(pd.Series(cur["时间"]).reset_index(drop=True)):
+                st.warning("两次仿真的时间轴设置不同，曲线仍按各自实际时间展示；建议使用相同的开始日期、时间间隔和时段数量。")
+
+            old_values = pd.to_numeric(old[old_y], errors="coerce")
+            current_values = pd.to_numeric(cur[current_y], errors="coerce")
+            base_result_name = base_meta.get("y_name") or old_y
+            current_result_name = current_meta.get("y_name") or current_y
+            fig=go.Figure()
+            fig.add_trace(go.Scatter(x=old["时间"], y=old_values, mode="lines+markers", name=f"基准政策 · {base_result_name}", line=dict(color="#8a9a96",width=2.4), marker=dict(size=4)))
+            fig.add_trace(go.Scatter(x=cur["时间"], y=current_values, mode="lines+markers", name=f"当前政策 · {current_result_name}", line=dict(color="#008c74",width=3), marker=dict(size=4)))
+            y_axis_title = base_result_name if base_result_name == current_result_name else "时序仿真结果"
+            fig.update_layout(template="plotly_white",height=560,title="政策调整前后时序仿真结果对比",xaxis_title="时间",yaxis_title=y_axis_title,hovermode="x unified",margin=dict(l=20,r=20,t=65,b=20))
+            st.plotly_chart(style_chart(fig),use_container_width=True)
+
+            base_mean = old_values.mean()
+            current_mean = current_values.mean()
+            mean_change = current_mean - base_mean
+            mean_change_rate = mean_change / abs(base_mean) * 100 if pd.notna(base_mean) and base_mean != 0 else np.nan
+            metric_columns = st.columns(4)
+            metric_columns[0].metric("基准均值", f"{base_mean:,.4f}")
+            metric_columns[1].metric("当前均值", f"{current_mean:,.4f}")
+            metric_columns[2].metric("均值变化", f"{mean_change:+,.4f}")
+            metric_columns[3].metric("变化率", f"{mean_change_rate:+.2f}%" if pd.notna(mean_change_rate) else "—")
+        else:
+            st.warning("两次时序仿真必须都包含时间列和数值型目标输出，才能生成结果曲线对比。")
 
 st.markdown(
     '<div class="executive-note"><b>演示说明</b>　系统用于验证电力交易政策计算规则的自动识别、代码化与场景分析能力。模型生成结果须经业务专家复核，不作为正式交易结算依据。</div>',
