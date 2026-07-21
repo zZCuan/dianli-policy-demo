@@ -334,7 +334,7 @@ with st.sidebar:
     st.caption("Policy Intelligence & Simulation")
     st.divider()
     st.markdown("#### 任务进度")
-    for label, done in [("上传政策文件",st.session_state.text),("识别公式变量",st.session_state.extraction),("生成计算代码",st.session_state.code),("完成参数仿真",isinstance(st.session_state.result,pd.DataFrame))]:
+    for label, done in [("上传政策文件",st.session_state.text),("识别公式变量",st.session_state.extraction),("生成计算代码",st.session_state.code),("完成时序仿真",isinstance(st.session_state.time_result,pd.DataFrame))]:
         st.markdown(f"{'●' if done else '○'} &nbsp; {label}")
     st.divider()
     st.markdown("#### 智能引擎")
@@ -358,19 +358,19 @@ st.markdown(
   <div class="eyebrow">DIGITAL POLICY COMPUTATION · 政策规则数字化验证</div>
   <h1>让政策规则可识别、可执行、可仿真</h1>
   <p>面向电力交易政策计算场景，自动完成 Word 规则解析、数学公式识别、Python 代码生成与多场景量化分析，为政策研判和业务验证提供直观依据。</p>
-  <div class="flow"><span>政策文件接入</span><span>公式与变量识别</span><span>计算规则代码化</span><span>参数敏感性分析</span><span>时序场景仿真</span><span>政策版本对比</span></div>
+  <div class="flow"><span>政策文件接入</span><span>公式与变量识别</span><span>计算规则代码化</span><span>时序场景仿真</span><span>政策版本对比</span></div>
 </div>
 <div class="value-grid">
   <div class="value-item"><small>当前识别成果</small><strong><span class="value-dot"></span>{formula_count} 个计算公式</strong></div>
   <div class="value-item"><small>智能解析引擎</small><strong><span class="value-dot"></span>DeepSeek</strong></div>
-  <div class="value-item"><small>分析能力</small><strong><span class="value-dot"></span>敏感性 · 时序 · 对比</strong></div>
+  <div class="value-item"><small>分析能力</small><strong><span class="value-dot"></span>时序仿真 · 版本对比</strong></div>
   <div class="value-item"><small>系统状态</small><strong><span class="value-dot"></span>{service_status}</strong></div>
 </div>
 """,
     unsafe_allow_html=True,
 )
 
-build_tab, sim_tab, time_tab, compare_tab = st.tabs(["政策解析与代码生成","参数敏感性","时序仿真","政策版本对比"])
+build_tab, time_tab, compare_tab = st.tabs(["政策解析与代码生成","时序仿真","政策版本对比"])
 with build_tab:
     st.markdown('<div class="section"><span class="step">01</span>上传政策文件</div>',unsafe_allow_html=True)
     c1,c2=st.columns([1.55,1],gap="large")
@@ -384,8 +384,8 @@ with build_tab:
                 else:
                     if not text: st.warning("没有读取到可解析的文字。")
                     else:
-                        if isinstance(st.session_state.result,pd.DataFrame):
-                            st.session_state.baseline={"file":st.session_state.file,"formula":formula_label(st.session_state.extraction),"data":st.session_state.result.copy()}
+                        if isinstance(st.session_state.time_result,pd.DataFrame):
+                            st.session_state.baseline={"file":st.session_state.file,"formula":formula_label(st.session_state.extraction),"data":st.session_state.time_result.copy()}
                         st.session_state.update(text=text,preview=preview,word_formulas=word_formulas,file=uploaded.name,fingerprint=fp,extraction=None,code=None,result=None,simulation_meta={},time_result=None,time_meta={})
                         st.success(f"已读取 {uploaded.name}，检测到 {len(word_formulas)} 个 Word 公式。")
     with c2: st.markdown('<div class="card"><b>适用文件</b><br><span style="color:#65758b;font-size:13px">包含明确公式、输入输出变量及变量释义的政策条款。当前 Demo 不处理隐含规则推导和市场博弈。</span></div>',unsafe_allow_html=True)
@@ -444,7 +444,7 @@ with build_tab:
                 render_code_mapping(generated)
             st.code(generated.get("code", ""), language="python", line_numbers=True)
 
-with sim_tab:
+if False:  # Legacy parameter-sensitivity UI retained temporarily but intentionally disabled.
     if not st.session_state.code: st.info("请先上传文件并完成政策解析。",icon="ℹ️")
     else:
         all_code = st.session_state.code.get("formulas", [])
@@ -758,8 +758,8 @@ with time_tab:
                 st.download_button("下载时序 CSV", time_df.to_csv(index=False).encode("utf-8-sig"), "time_simulation_results.csv", "text/csv")
 
 with compare_tab:
-    base=st.session_state.baseline; cur=st.session_state.result
-    if not base or not isinstance(cur,pd.DataFrame): st.info("完成一次仿真后上传修改版政策并再次仿真，即可自动生成政策版本对比。",icon="↔️")
+    base=st.session_state.baseline; cur=st.session_state.time_result
+    if not base or not isinstance(cur,pd.DataFrame): st.info("完成一次时序仿真后上传修改版政策并再次运行时序仿真，即可自动生成政策版本对比。",icon="↔️")
     else:
         st.markdown('<div class="section"><span class="step">06</span>政策变化影响对比</div>',unsafe_allow_html=True)
         a,b=st.columns(2); a.markdown(f'<div class="card"><b>基准政策</b><br>{base["file"]}<br><code>{base["formula"]}</code></div>',unsafe_allow_html=True); b.markdown(f'<div class="card"><b>当前政策</b><br>{st.session_state.file}<br><code>{formula_label(st.session_state.extraction)}</code></div>',unsafe_allow_html=True)
