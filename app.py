@@ -125,6 +125,51 @@ def formula_label(extraction: dict | None) -> str:
     return "  ·  ".join(str(f.get("latex") or f.get("name") or f.get("id")) for f in fs) or "未识别到公式"
 
 
+def formula_entries(extraction: dict | None) -> list[dict[str, str]]:
+    """Return compact, display-safe formula metadata for version comparison."""
+    entries = []
+    for index, formula in enumerate((extraction or {}).get("formulas", []), start=1):
+        entries.append({
+            "id": str(formula.get("id") or f"formula_{index}"),
+            "name": str(formula.get("name") or formula.get("id") or f"计算公式 {index}"),
+            "latex": _clean_latex(formula.get("latex", "")),
+        })
+    return entries
+
+
+def render_policy_formula_panel(title: str, filename: str, formulas: list[dict], key: str, fallback: str = "") -> None:
+    """Render one selected formula as mathematics instead of raw LaTeX source."""
+    with st.container(border=True):
+        st.markdown(f"### {title}")
+        st.caption(filename or "未命名政策文件")
+        if formulas:
+            selected = st.selectbox(
+                "选择查看的公式",
+                range(len(formulas)),
+                format_func=lambda i: f"{i + 1:02d} · {formulas[i].get('name') or formulas[i].get('id')}",
+                key=key,
+                label_visibility="collapsed",
+            )
+            item = formulas[selected]
+            st.markdown(f"**{item.get('name') or item.get('id')}**")
+            if item.get("latex"):
+                st.latex(_clean_latex(item["latex"]))
+            else:
+                st.info("该规则没有可渲染的数学公式。")
+        elif fallback and fallback != "未识别到公式":
+            parts = [part.strip() for part in fallback.split("·") if part.strip()]
+            selected = st.selectbox(
+                "选择查看的公式",
+                range(len(parts)),
+                format_func=lambda i: f"{i + 1:02d} · 计算公式",
+                key=f"{key}_legacy",
+                label_visibility="collapsed",
+            )
+            st.latex(_clean_latex(parts[selected]))
+        else:
+            st.info("未识别到可展示的公式。")
+
+
 def _clean_latex(value: str) -> str:
     return str(value or "").strip().strip("$")
 
@@ -385,7 +430,7 @@ with build_tab:
                     if not text: st.warning("没有读取到可解析的文字。")
                     else:
                         if isinstance(st.session_state.time_result,pd.DataFrame):
-                            st.session_state.baseline={"file":st.session_state.file,"formula":formula_label(st.session_state.extraction),"data":st.session_state.time_result.copy()}
+                            st.session_state.baseline={"file":st.session_state.file,"formula":formula_label(st.session_state.extraction),"formulas":formula_entries(st.session_state.extraction),"data":st.session_state.time_result.copy()}
                         st.session_state.update(text=text,preview=preview,word_formulas=word_formulas,file=uploaded.name,fingerprint=fp,extraction=None,code=None,result=None,simulation_meta={},time_result=None,time_meta={})
                         st.success(f"已读取 {uploaded.name}，检测到 {len(word_formulas)} 个 Word 公式。")
     with c2: st.markdown('<div class="card"><b>适用文件</b><br><span style="color:#65758b;font-size:13px">包含明确公式、输入输出变量及变量释义的政策条款。当前 Demo 不处理隐含规则推导和市场博弈。</span></div>',unsafe_allow_html=True)
@@ -762,7 +807,11 @@ with compare_tab:
     if not base or not isinstance(cur,pd.DataFrame): st.info("完成一次时序仿真后上传修改版政策并再次运行时序仿真，即可自动生成政策版本对比。",icon="↔️")
     else:
         st.markdown('<div class="section"><span class="step">06</span>政策变化影响对比</div>',unsafe_allow_html=True)
-        a,b=st.columns(2); a.markdown(f'<div class="card"><b>基准政策</b><br>{base["file"]}<br><code>{base["formula"]}</code></div>',unsafe_allow_html=True); b.markdown(f'<div class="card"><b>当前政策</b><br>{st.session_state.file}<br><code>{formula_label(st.session_state.extraction)}</code></div>',unsafe_allow_html=True)
+        a,b=st.columns(2, gap="large")
+        with a:
+            render_policy_formula_panel("基准政策", base.get("file", ""), base.get("formulas", []), "compare_base_formula", base.get("formula", ""))
+        with b:
+            render_policy_formula_panel("当前政策", st.session_state.file, formula_entries(st.session_state.extraction), "compare_current_formula", formula_label(st.session_state.extraction))
         old=base["data"]; common=[c for c in cur.select_dtypes(include=np.number).columns if c in old.select_dtypes(include=np.number).columns]
         if len(common)>=2:
             x=st.selectbox("对比横轴",common); y=st.selectbox("对比指标",[c for c in common if c!=x]); fig=go.Figure()
