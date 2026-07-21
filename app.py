@@ -385,7 +385,10 @@ with st.sidebar:
     st.markdown("#### 智能引擎")
     st.markdown(f"**{config.LLM_MODEL}**")
     st.caption("DeepSeek · 结构化规则解析")
-    st.success("模型服务正常") if config.is_llm_configured() else st.error("模型服务未配置")
+    if config.is_llm_configured():
+        st.success("模型服务正常")
+    else:
+        st.error("模型服务未配置")
     st.divider()
     if st.button("重置当前演示",use_container_width=True):
         for k in list(st.session_state): del st.session_state[k]
