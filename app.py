@@ -392,15 +392,41 @@ def aggregate_display_for_scalar_output(
     if target_value.ndim > 0 and target_value.size > 1:
         return None
 
-    # 系统级执行偏差获利总额：按业务口径合并四类主体，而不是把某一个
-    # 主体的标量总额复制到整条时间轴上。
+    # 原政策最后一式保留主体下标 i，只对时段 t 求和。因此这里展示各类
+    # 四类主体的六种计算模式各自汇总时段总额，不再擅自生成跨主体的“市场总额”。
     if target_formula_id == "total_execution_deviation_profit":
         group_labels = {
             "renewable": "新能源",
             "coal": "燃煤机组",
             "storage_discharge": "独立储能放电",
-            "vpp_discharge": "虚拟电厂放电",
+            "storage_charge": "独立储能充电",
+            "vpp_generation": "虚拟电厂发电模式",
+            "vpp_load": "虚拟电厂用电模式",
         }
+        period_mask = np.ones(periods, dtype=bool)
+        selector_found = False
+        selector_warning = ""
+        for param in target_formula.get("input_params", []):
+            python_name = param.get("python_name", "")
+            text = " ".join(str(param.get(key, "") or "") for key in ("name", "description", "symbol"))
+            if python_name not in execution_data or not any(keyword in text for keyword in ("时段集合", "时段集", "偏差时段")):
+                continue
+            selector = np.asarray(execution_data[python_name])
+            if selector.size != periods:
+                continue
+            selector_found = True
+            selector = selector.reshape(-1)
+            if selector.dtype == np.bool_:
+                period_mask = selector
+            else:
+                numeric_selector = selector.astype(float)
+                period_mask = np.isfinite(numeric_selector) & (numeric_selector != 0)
+                unique_values = np.unique(numeric_selector[np.isfinite(numeric_selector)])
+                if not np.all(np.isin(unique_values, [0.0, 1.0])):
+                    selector_warning = "执行偏差时段集合 D 当前是连续数值序列；系统暂按“非零=有效时段”处理。请改用布尔值或 0/1 序列。"
+            break
+        if not selector_found:
+            selector_warning = "未识别到执行偏差时段集合 D，当前按全部时段汇总；结果需结合允许偏差率 M2 复核。"
         grouped: dict[str, tuple[str, np.ndarray]] = {}
         for formula in code.get("formulas", []):
             if formula.get("id") == target_formula_id:
@@ -433,19 +459,23 @@ def aggregate_display_for_scalar_output(
                     group = "coal"
                 elif ("独立储能" in text or "storage" in text) and ("放电" in text or "discharge" in text):
                     group = "storage_discharge"
+                elif ("独立储能" in text or "storage" in text) and ("充电" in text or "charge" in text):
+                    group = "storage_charge"
                 elif (
                     ("虚拟电厂" in text or "vpp" in text)
                     and any(keyword in text for keyword in ("放电", "发电", "discharge", "generation", "generator"))
                     and not any(keyword in text for keyword in ("用电", "负荷", "load", "charge"))
                 ):
-                    # 政策原文可能称“虚拟电厂发电模式”，业务口径上对应
-                    # 虚拟电厂向系统放电，统一归入 vpp_discharge。
-                    group = "vpp_discharge"
+                    group = "vpp_generation"
+                elif (
+                    ("虚拟电厂" in text or "vpp" in text)
+                    and any(keyword in text for keyword in ("用电", "负荷", "load"))
+                ):
+                    group = "vpp_load"
                 if group and group not in grouped:
                     grouped[group] = (python_name, array.reshape(-1).astype(float))
 
         if grouped:
-            market_series = np.sum([item[1] for item in grouped.values()], axis=0)
             included = [group_labels[key] for key in group_labels if key in grouped]
             missing = [group_labels[key] for key in group_labels if key not in grouped]
             component_columns = {
@@ -453,15 +483,22 @@ def aggregate_display_for_scalar_output(
                 for key in group_labels
                 if key in grouped
             }
+            component_totals = {
+                group_labels[key]: float(np.sum(grouped[key][1][period_mask]))
+                for key in group_labels
+                if key in grouped
+            }
             return {
-                "mode": "market_aggregate",
-                "series_name": "R_market_execution_deviation_it",
-                "series_label": "四类主体各时段执行偏差获利合计",
-                "series": market_series,
-                "total": float(np.sum(market_series)),
+                "mode": "subject_totals",
+                "series_name": None,
+                "series_label": "各主体执行偏差获利总额",
+                "total": None,
                 "included_components": included,
                 "missing_components": missing,
                 "component_columns": component_columns,
+                "component_totals": component_totals,
+                "selected_period_count": int(period_mask.sum()),
+                "selector_warning": selector_warning,
             }
 
     def base_name(name: str) -> str:
@@ -524,6 +561,9 @@ def aggregate_display_for_scalar_output(
         "included_components": [],
         "missing_components": [],
         "component_columns": {},
+        "component_totals": {},
+        "selected_period_count": None,
+        "selector_warning": "",
     }
 
 
@@ -565,9 +605,13 @@ def run_time_simulation(
         periods,
     )
     if aggregate_info is not None:
-        frame[aggregate_info["series_name"]] = aggregate_info["series"]
-        # CSV 中保留总额字段，并确保系统总额采用四类主体汇总后的正确值。
-        frame[target_output_name] = aggregate_info["total"]
+        if aggregate_info.get("mode") == "subject_totals":
+            # 未选择具体主体 i 时，通用 R_i 没有唯一数值；避免把模型生成的
+            # 占位标量复制到 96 个时点造成误导。
+            frame = frame.drop(columns=[target_output_name], errors="ignore")
+        else:
+            frame[aggregate_info["series_name"]] = aggregate_info["series"]
+            frame[target_output_name] = aggregate_info["total"]
         display_info = aggregate_info
     return frame, failures, display_info
 
@@ -1008,9 +1052,11 @@ with time_tab:
         for column, label, value in [(info1, "时段数量", periods), (info2, "依赖公式", dependency_count), (info3, "目标输出", selected_output.get("python_name", "—")), (info4, "场景指纹", scenario_fingerprint)]:
             column.markdown(f'<div class="metric"><small>{label}</small><strong style="font-size:18px">{value}</strong></div>', unsafe_allow_html=True)
         st.write("")
-        if st.button("▶ 运行时序仿真", disabled=not selected_output, use_container_width=True):
+        is_total_formula = target.get("id") == "total_execution_deviation_profit"
+        run_button_label = "▶ 运行主体总额计算" if is_total_formula else "▶ 运行时序仿真"
+        if st.button(run_button_label, disabled=not selected_output, use_container_width=True):
             try:
-                with st.spinner(f"正在计算 {periods} 个时段…"):
+                with st.spinner(f"正在汇总 {periods} 个时段…" if is_total_formula else f"正在计算 {periods} 个时段…"):
                     time_result, failures, display_info = run_time_simulation(
                         selected_code,
                         leaves,
@@ -1037,6 +1083,9 @@ with time_tab:
                         "included_components": display_info.get("included_components", []),
                         "missing_components": display_info.get("missing_components", []),
                         "component_columns": display_info.get("component_columns", {}),
+                        "component_totals": display_info.get("component_totals", {}),
+                        "selected_period_count": display_info.get("selected_period_count"),
+                        "selector_warning": display_info.get("selector_warning", ""),
                     }
             except Exception as exc:
                 st.error(f"时序仿真失败：{type(exc).__name__}: {exc}")
@@ -1044,20 +1093,54 @@ with time_tab:
         if isinstance(st.session_state.time_result, pd.DataFrame):
             time_df = st.session_state.time_result
             time_meta = st.session_state.time_meta
-            st.markdown('<div class="section"><span class="step">T3</span>时序计算结果</div>', unsafe_allow_html=True)
+            is_subject_totals = time_meta.get("display_mode") == "subject_totals"
+            section_title = "主体总额计算结果" if is_subject_totals else "时序计算结果"
+            st.markdown(f'<div class="section"><span class="step">T3</span>{section_title}</div>', unsafe_allow_html=True)
             if time_meta.get("failures"):
                 st.error("；".join(time_meta["failures"]))
             y_name = time_meta.get("y")
-            result_tab, data_tab = st.tabs(["时序结果曲线", "时序数据表"])
+            tab_labels = ["主体总额对比", "汇总数据表"] if is_subject_totals else ["时序结果曲线", "时序数据表"]
+            result_tab, data_tab = st.tabs(tab_labels)
+            totals = time_meta.get("component_totals", {}) if is_subject_totals else {}
+            mode_column = "主体类型/计算模式"
+            totals_frame = pd.DataFrame({mode_column: list(totals), "执行偏差获利总额": list(totals.values())})
             with result_tab:
-                if y_name in time_df.columns:
+                if is_subject_totals:
+                    if totals:
+                        zero_subjects = totals_frame.loc[
+                            np.isclose(totals_frame["执行偏差获利总额"].to_numpy(dtype=float), 0.0, atol=1e-9, rtol=0.0),
+                            mode_column,
+                        ].tolist()
+                        summary1, summary2, summary3 = st.columns(3)
+                        summary1.metric("已计算模式", len(totals_frame))
+                        summary2.metric("总额为 0 的模式", len(zero_subjects))
+                        selected_period_count = time_meta.get("selected_period_count")
+                        summary3.metric("纳入汇总的偏差时段", selected_period_count if selected_period_count is not None else "—")
+                        fig = px.bar(
+                            totals_frame,
+                            x=mode_column,
+                            y="执行偏差获利总额",
+                            text_auto=".4s",
+                            template="plotly_white",
+                            color_discrete_sequence=["#008c74"],
+                        )
+                        fig.update_layout(height=540, title="四类主体（六种计算模式）执行偏差获利总额", xaxis_title=mode_column, yaxis_title="执行偏差获利总额", margin=dict(l=20, r=20, t=60, b=20))
+                        st.plotly_chart(style_chart(fig), use_container_width=True)
+                        st.caption("政策最后一式按主体 i 分别对执行偏差时段 t 求和；本图不进行跨主体再次求和。")
+                        if time_meta.get("selector_warning"):
+                            st.warning(time_meta["selector_warning"])
+                        if time_meta.get("missing_components"):
+                            st.warning("未识别到以下主体类型/计算模式公式：" + "、".join(time_meta["missing_components"]))
+                    else:
+                        st.warning("没有识别到可用于按主体汇总的时段获利公式。")
+                elif y_name in time_df.columns:
                     if time_meta.get("aggregate_total") is not None:
-                        metric_title = "当前场景四类主体偏差获利总额" if time_meta.get("display_mode") == "market_aggregate" else "当前场景偏差获利总和"
+                        metric_title = "当前场景偏差获利总和"
                         result_values = pd.to_numeric(time_df[y_name], errors="coerce").to_numpy(dtype=float)
                         zero_mask = np.isfinite(result_values) & np.isclose(result_values, 0.0, atol=1e-9, rtol=0.0)
                         metric_total, metric_zero = st.columns(2)
                         metric_total.metric(metric_title, f"{float(time_meta['aggregate_total']):,.4f}")
-                        zero_title = "已识别项合计为0的时段" if time_meta.get("missing_components") else "四类合计为0的时段"
+                        zero_title = "获利为0的时段"
                         metric_zero.metric(zero_title, f"{int(zero_mask.sum())} / {len(time_df)}")
                         if time_meta.get("included_components"):
                             st.caption("已汇总：" + "、".join(time_meta["included_components"]))
@@ -1074,21 +1157,25 @@ with time_tab:
                             zero_details = zero_details.rename(
                                 columns={
                                     **{column: label for label, column in component_columns.items()},
-                                    y_name: "四类主体时段合计",
+                                    y_name: "时段获利",
                                 }
                             )
                             with st.expander("查看合计为 0 的具体时点及组成项明细"):
                                 st.dataframe(zero_details, use_container_width=True, hide_index=True)
                     fig = px.line(time_df, x="时间", y=y_name, markers=True, template="plotly_white", color_discrete_sequence=["#008c74"])
                     fig.update_traces(line=dict(width=2.7), marker=dict(size=4))
-                    chart_suffix = "四类主体各时段合计" if time_meta.get("display_mode") == "market_aggregate" else "时序变化"
+                    chart_suffix = "时序变化"
                     fig.update_layout(height=540, title=f"{time_meta.get('formula_name')}：{time_meta.get('y_name')} {chart_suffix}", xaxis_title="时间", yaxis_title=time_meta.get("y_name"), hovermode="x unified", margin=dict(l=20, r=20, t=60, b=20))
                     st.plotly_chart(style_chart(fig), use_container_width=True)
                 else:
                     st.warning("目标输出没有形成完整时间序列，请检查生成代码和输入参数。")
             with data_tab:
-                st.dataframe(time_df, use_container_width=True, height=430, hide_index=True)
-                st.download_button("下载时序 CSV", time_df.to_csv(index=False).encode("utf-8-sig"), "time_simulation_results.csv", "text/csv")
+                if is_subject_totals:
+                    st.dataframe(totals_frame, use_container_width=True, height=430, hide_index=True)
+                    st.download_button("下载主体总额 CSV", totals_frame.to_csv(index=False).encode("utf-8-sig"), "subject_total_results.csv", "text/csv")
+                else:
+                    st.dataframe(time_df, use_container_width=True, height=430, hide_index=True)
+                    st.download_button("下载时序 CSV", time_df.to_csv(index=False).encode("utf-8-sig"), "time_simulation_results.csv", "text/csv")
 
 with compare_tab:
     base=st.session_state.baseline; cur=st.session_state.time_result
@@ -1114,18 +1201,62 @@ with compare_tab:
         with a:
             render_policy_formula_panel("基准政策", base.get("file", ""), base_selected_formulas, "compare_base_formula", base.get("formula", ""))
             if base_meta:
-                st.caption(f"时序仿真结果：{base_meta.get('formula_name', '计算公式')} · {base_meta.get('y_name') or base_meta.get('y', '目标输出')}")
+                result_prefix = "主体总额结果" if base_meta.get("display_mode") == "subject_totals" else "时序仿真结果"
+                st.caption(f"{result_prefix}：{base_meta.get('formula_name', '计算公式')} · {base_meta.get('y_name') or base_meta.get('y', '目标输出')}")
         with b:
             render_policy_formula_panel("当前政策", st.session_state.file, current_selected_formulas, "compare_current_formula", formula_label(st.session_state.extraction))
             if current_meta:
-                st.caption(f"时序仿真结果：{current_meta.get('formula_name', '计算公式')} · {current_meta.get('y_name') or current_meta.get('y', '目标输出')}")
+                result_prefix = "主体总额结果" if current_meta.get("display_mode") == "subject_totals" else "时序仿真结果"
+                st.caption(f"{result_prefix}：{current_meta.get('formula_name', '计算公式')} · {current_meta.get('y_name') or current_meta.get('y', '目标输出')}")
 
         old=base["data"]
+        subject_total_compare = (
+            base_meta.get("display_mode") == "subject_totals"
+            and current_meta.get("display_mode") == "subject_totals"
+        )
+        if subject_total_compare:
+            base_totals = base_meta.get("component_totals", {})
+            current_totals = current_meta.get("component_totals", {})
+            categories = list(dict.fromkeys([*base_totals.keys(), *current_totals.keys()]))
+            comparison_rows = []
+            for category in categories:
+                comparison_rows.extend([
+                    {"主体类型/计算模式": category, "政策版本": "基准政策", "执行偏差获利总额": base_totals.get(category, np.nan)},
+                    {"主体类型/计算模式": category, "政策版本": "当前政策", "执行偏差获利总额": current_totals.get(category, np.nan)},
+                ])
+            comparison_frame = pd.DataFrame(comparison_rows)
+            if not comparison_frame.empty:
+                compare_fig = px.bar(
+                    comparison_frame,
+                    x="主体类型/计算模式",
+                    y="执行偏差获利总额",
+                    color="政策版本",
+                    barmode="group",
+                    text_auto=".4s",
+                    template="plotly_white",
+                    color_discrete_map={"基准政策": "#8a9a96", "当前政策": "#008c74"},
+                )
+                compare_fig.update_layout(height=560, title="政策调整前后四类主体（六种计算模式）获利总额对比", xaxis_title="主体类型/计算模式", yaxis_title="执行偏差获利总额", margin=dict(l=20, r=20, t=65, b=20))
+                st.plotly_chart(style_chart(compare_fig), use_container_width=True)
+                comparison_table = pd.DataFrame({
+                    "主体类型/计算模式": categories,
+                    "基准政策": [base_totals.get(item, np.nan) for item in categories],
+                    "当前政策": [current_totals.get(item, np.nan) for item in categories],
+                })
+                comparison_table["变化值"] = comparison_table["当前政策"] - comparison_table["基准政策"]
+                comparison_table["变化率（%）"] = np.where(
+                    comparison_table["基准政策"].notna() & (comparison_table["基准政策"] != 0),
+                    comparison_table["变化值"] / comparison_table["基准政策"].abs() * 100,
+                    np.nan,
+                )
+                st.dataframe(comparison_table, use_container_width=True, hide_index=True)
+            else:
+                st.warning("两次政策均未形成可比较的主体总额结果。")
         old_numeric = list(old.select_dtypes(include=np.number).columns)
         current_numeric = list(cur.select_dtypes(include=np.number).columns)
         old_y = base_meta.get("y") if base_meta.get("y") in old.columns else (old_numeric[-1] if old_numeric else None)
         current_y = current_meta.get("y") if current_meta.get("y") in cur.columns else (current_numeric[-1] if current_numeric else None)
-        if "时间" in old.columns and "时间" in cur.columns and old_y and current_y:
+        if not subject_total_compare and "时间" in old.columns and "时间" in cur.columns and old_y and current_y:
             if len(old) != len(cur) or not pd.Series(old["时间"]).reset_index(drop=True).equals(pd.Series(cur["时间"]).reset_index(drop=True)):
                 st.warning("两次仿真的时间轴设置不同，曲线仍按各自实际时间展示；建议使用相同的开始日期、时间间隔和时段数量。")
 
@@ -1149,5 +1280,5 @@ with compare_tab:
             metric_columns[1].metric("当前均值", f"{current_mean:,.4f}")
             metric_columns[2].metric("均值变化", f"{mean_change:+,.4f}")
             metric_columns[3].metric("变化率", f"{mean_change_rate:+.2f}%" if pd.notna(mean_change_rate) else "—")
-        else:
+        elif not subject_total_compare:
             st.warning("两次时序仿真必须都包含时间列和数值型目标输出，才能生成结果曲线对比。")
