@@ -424,12 +424,23 @@ def make_time_series(base: float, mode: str, amplitude_percent: float, noise_per
     return series
 
 
+DEVIATION_MODE_SCENARIOS = [
+    ("renewable", "新能源", 300.0, 12.0, 2.0, 6.0),
+    ("coal", "燃煤机组", 450.0, 8.0, 1.5, 4.5),
+    ("storage_discharge", "独立储能放电", 160.0, 15.0, 2.0, 7.0),
+    ("storage_charge", "独立储能充电", 140.0, 15.0, 2.0, 7.0),
+    ("vpp_generation", "虚拟电厂发电模式", 220.0, 14.0, 2.5, 6.5),
+    ("vpp_load", "虚拟电厂用电模式", 200.0, 14.0, 2.5, 6.5),
+]
+
+
 def aggregate_display_for_scalar_output(
     code: dict,
     execution_data: dict[str, Any],
     target_formula_id: str,
     target_output_name: str,
     periods: int,
+    deviation_masks_by_group: dict[str, np.ndarray] | None = None,
 ) -> dict[str, Any] | None:
     """Find the per-period contribution series behind a scalar aggregate output."""
     target_formula = next(
@@ -453,10 +464,11 @@ def aggregate_display_for_scalar_output(
             "vpp_generation": "虚拟电厂发电模式",
             "vpp_load": "虚拟电厂用电模式",
         }
+        mode_masks = deviation_masks_by_group or {}
         period_mask = np.ones(periods, dtype=bool)
-        selector_found = False
+        selector_found = bool(mode_masks)
         selector_warning = ""
-        for param in target_formula.get("input_params", []):
+        for param in ([] if mode_masks else target_formula.get("input_params", [])):
             python_name = param.get("python_name", "")
             text = " ".join(str(param.get(key, "") or "") for key in ("name", "description", "symbol"))
             if python_name not in execution_data or not any(keyword in text for keyword in ("时段集合", "时段集", "偏差时段")):
@@ -533,11 +545,16 @@ def aggregate_display_for_scalar_output(
                 for key in group_labels
                 if key in grouped
             }
-            component_totals = {
-                group_labels[key]: float(np.sum(grouped[key][1][period_mask]))
-                for key in group_labels
-                if key in grouped
-            }
+            component_totals = {}
+            component_period_counts = {}
+            for key in group_labels:
+                if key not in grouped:
+                    continue
+                group_mask = np.asarray(mode_masks.get(key, period_mask), dtype=bool).reshape(-1)
+                if group_mask.size != periods:
+                    group_mask = period_mask
+                component_totals[group_labels[key]] = float(np.sum(grouped[key][1][group_mask]))
+                component_period_counts[group_labels[key]] = int(group_mask.sum())
             return {
                 "mode": "subject_totals",
                 "series_name": None,
@@ -547,7 +564,8 @@ def aggregate_display_for_scalar_output(
                 "missing_components": missing,
                 "component_columns": component_columns,
                 "component_totals": component_totals,
-                "selected_period_count": int(period_mask.sum()),
+                "component_period_counts": component_period_counts,
+                "selected_period_count": int(sum(component_period_counts.values())),
                 "selector_warning": selector_warning,
             }
 
@@ -626,6 +644,7 @@ def run_time_simulation(
     interval_minutes: int,
     target_formula_id: str,
     target_output_name: str,
+    deviation_masks_by_group: dict[str, np.ndarray] | None = None,
 ) -> tuple[pd.DataFrame, list[str], dict[str, Any]]:
     supplied = {
         variable.get("symbol") or variable["python_name"]: supplied_by_python[variable["python_name"]]
@@ -653,6 +672,7 @@ def run_time_simulation(
         target_formula_id,
         target_output_name,
         periods,
+        deviation_masks_by_group,
     )
     if aggregate_info is not None:
         if aggregate_info.get("mode") == "subject_totals":
@@ -819,6 +839,7 @@ if False:  # Legacy parameter-sensitivity UI retained temporarily but intentiona
             key="simulation_formula_index",
         )
         target = all_code[target_index]
+        is_total_formula = target.get("id") == "total_execution_deviation_profit"
         source = source_by_id.get(target.get("id"), {})
         st.markdown('<div class="card"><b>当前仿真公式</b></div>', unsafe_allow_html=True)
         st.latex(_clean_latex(source.get("latex", "")))
@@ -1004,15 +1025,17 @@ with time_tab:
             key="time_formula_index",
         )
         target = all_code[target_index]
+        is_total_formula = target.get("id") == "total_execution_deviation_profit"
         source = source_by_id.get(target.get("id"), {})
         selected_code = formula_subset(st.session_state.code, target.get("id"))
         leaves, _ = variables(selected_code)
         leaves = sorted(leaves, key=stable_variable_sort_key)
         deviation_set_variables = [variable for variable in leaves if is_deviation_period_set(variable)]
         allowed_rate_variables = [variable for variable in leaves if is_allowed_deviation_rate(variable)]
+        needs_deviation_logic = bool(deviation_set_variables) or is_total_formula
         automatically_derived_names = {
             variable["python_name"]
-            for variable in deviation_set_variables + (allowed_rate_variables if deviation_set_variables else [])
+            for variable in deviation_set_variables + (allowed_rate_variables if needs_deviation_logic else [])
         }
         editable_leaves = [variable for variable in leaves if variable["python_name"] not in automatically_derived_names]
         target_outputs = target.get("output_params", [])
@@ -1037,7 +1060,7 @@ with time_tab:
         scenario_inputs: list[dict[str, Any]] = []
 
         allowed_deviation_percent: float | None = None
-        if deviation_set_variables:
+        if needs_deviation_logic:
             threshold1, threshold2 = st.columns([1, 2])
             with threshold1:
                 allowed_deviation_percent = float(st.number_input(
@@ -1100,9 +1123,135 @@ with time_tab:
                         "noise_percent": float(noise),
                     })
 
+        deviation_masks_by_group: dict[str, np.ndarray] = {}
+        deviation_judgements_by_group: dict[str, pd.DataFrame] = {}
         deviation_judgement: pd.DataFrame | None = None
         deviation_derivation_error = ""
-        if deviation_set_variables:
+        if is_total_formula:
+            st.markdown("#### 六种计算模式的执行偏差判定场景")
+            st.caption("每种模式分别生成指令功率和实际功率，并分别计算自己的执行偏差时段集合 D。")
+            scenario_tabs = st.tabs([item[1] for item in DEVIATION_MODE_SCENARIOS])
+            threshold_fraction = float(allowed_deviation_percent or 0.0) / 100.0
+            for scenario_tab, (group_key, group_label, default_base, default_amplitude, default_instruction_noise, default_deviation_noise) in zip(scenario_tabs, DEVIATION_MODE_SCENARIOS):
+                with scenario_tab:
+                    setting1, setting2, setting3, setting4 = st.columns(4)
+                    instruction_base = float(setting1.number_input(
+                        "指令功率基准值（MW）",
+                        value=default_base,
+                        key=f"six_mode_base_{target.get('id')}_{group_key}",
+                        format="%.3f",
+                    ))
+                    instruction_amplitude = float(setting2.number_input(
+                        "指令功率周期振幅（%）",
+                        min_value=0.0,
+                        max_value=100.0,
+                        value=default_amplitude,
+                        step=1.0,
+                        key=f"six_mode_amp_{target.get('id')}_{group_key}",
+                    ))
+                    instruction_noise = float(setting3.number_input(
+                        "指令功率随机标准差（%）",
+                        min_value=0.0,
+                        max_value=100.0,
+                        value=default_instruction_noise,
+                        step=0.5,
+                        key=f"six_mode_instruction_noise_{target.get('id')}_{group_key}",
+                    ))
+                    execution_deviation_noise = float(setting4.number_input(
+                        "实际执行偏差标准差（%）",
+                        min_value=0.0,
+                        max_value=100.0,
+                        value=default_deviation_noise,
+                        step=0.5,
+                        key=f"six_mode_actual_noise_{target.get('id')}_{group_key}",
+                    ))
+
+                    instruction_variable = {
+                        "python_name": f"__{group_key}_instruction_power",
+                        "symbol": f"P_{{指令,{group_key},t}}",
+                        "name": f"{group_label}指令功率",
+                        "kind": "array",
+                    }
+                    actual_deviation_variable = {
+                        "python_name": f"__{group_key}_actual_deviation",
+                        "symbol": f"epsilon_{{{group_key},t}}",
+                        "name": f"{group_label}实际执行偏差",
+                        "kind": "array",
+                    }
+                    instruction_phase, instruction_rng = stable_series_randomness(random_seed, instruction_variable)
+                    instruction_series = make_time_series(
+                        instruction_base,
+                        "周期 + 随机",
+                        instruction_amplitude,
+                        instruction_noise,
+                        periods,
+                        instruction_phase,
+                        instruction_rng,
+                    )
+                    _, actual_rng = stable_series_randomness(random_seed, actual_deviation_variable)
+                    execution_deviation = actual_rng.normal(0.0, execution_deviation_noise / 100.0, periods)
+                    actual_series = np.maximum(instruction_series * (1.0 + execution_deviation), 0.0)
+                    valid_instruction = np.isfinite(instruction_series) & (np.abs(instruction_series) > 1e-12)
+                    deviation_rate = np.zeros(periods, dtype=float)
+                    deviation_rate[valid_instruction] = (
+                        np.abs(actual_series[valid_instruction] - instruction_series[valid_instruction])
+                        / np.abs(instruction_series[valid_instruction])
+                    )
+                    deviation_mask = valid_instruction & np.isfinite(actual_series) & (deviation_rate > threshold_fraction)
+                    deviation_masks_by_group[group_key] = deviation_mask
+                    judgement = pd.DataFrame({
+                        "时间": timestamps,
+                        "主体类型/计算模式": group_label,
+                        "指令功率": instruction_series,
+                        "实际功率": actual_series,
+                        "执行偏差率（%）": deviation_rate * 100.0,
+                        "允许偏差率 M2（%）": float(allowed_deviation_percent or 0.0),
+                        "是否为执行偏差时段": np.where(deviation_mask, "是", "否"),
+                        "D": deviation_mask.astype(int),
+                    })
+                    deviation_judgements_by_group[group_key] = judgement
+                    preview_data[f"{group_label}·指令功率"] = instruction_series
+                    preview_data[f"{group_label}·实际功率"] = actual_series
+                    preview_data[f"{group_label}·D"] = deviation_mask.astype(int)
+                    scenario_inputs.append({
+                        "variable": group_key,
+                        "mode": "双功率自动判定 D",
+                        "instruction_base": instruction_base,
+                        "instruction_amplitude_percent": instruction_amplitude,
+                        "instruction_noise_percent": instruction_noise,
+                        "execution_deviation_std_percent": execution_deviation_noise,
+                        "allowed_deviation_percent": float(allowed_deviation_percent or 0.0),
+                    })
+
+                    metric1, metric2, metric3 = st.columns(3)
+                    metric1.metric("执行偏差时段", f"{int(deviation_mask.sum())} / {periods}")
+                    metric2.metric("平均指令功率", f"{float(np.mean(instruction_series)):,.2f} MW")
+                    metric3.metric("平均实际功率", f"{float(np.mean(actual_series)):,.2f} MW")
+                    mode_preview = judgement[["时间", "指令功率", "实际功率"]].melt(
+                        id_vars="时间", var_name="功率类型", value_name="功率（MW）"
+                    )
+                    mode_fig = px.line(
+                        mode_preview,
+                        x="时间",
+                        y="功率（MW）",
+                        color="功率类型",
+                        template="plotly_white",
+                        color_discrete_map={"指令功率": "#8a9a96", "实际功率": "#008c74"},
+                    )
+                    mode_fig.update_layout(height=330, margin=dict(l=20, r=20, t=20, b=20), hovermode="x unified")
+                    st.plotly_chart(style_chart(mode_fig), use_container_width=True)
+                    with st.expander(f"查看{group_label}偏差时段判定明细", expanded=False):
+                        st.dataframe(judgement, use_container_width=True, height=360, hide_index=True)
+
+            representative_mask = next(iter(deviation_masks_by_group.values()), np.zeros(periods, dtype=bool))
+            for variable in deviation_set_variables:
+                supplied_by_python[variable["python_name"]] = representative_mask.tolist()
+                preview_data[variable["python_name"]] = representative_mask.astype(int)
+            for variable in allowed_rate_variables:
+                supplied_by_python[variable["python_name"]] = threshold_fraction
+                preview_data[variable["python_name"]] = np.full(periods, threshold_fraction)
+
+        elif deviation_set_variables:
             role_variables: dict[str, list[dict]] = {"actual": [], "instruction": []}
             for variable in editable_leaves:
                 role = power_series_role(variable)
@@ -1280,7 +1429,6 @@ with time_tab:
         for column, label, value in [(info1, "时段数量", periods), (info2, "依赖公式", dependency_count), (info3, "目标输出", selected_output.get("python_name", "—")), (info4, "场景指纹", scenario_fingerprint)]:
             column.markdown(f'<div class="metric"><small>{label}</small><strong style="font-size:18px">{value}</strong></div>', unsafe_allow_html=True)
         st.write("")
-        is_total_formula = target.get("id") == "total_execution_deviation_profit"
         run_button_label = "▶ 运行主体总额计算" if is_total_formula else "▶ 运行时序仿真"
         run_disabled = not selected_output or bool(deviation_derivation_error)
         if st.button(run_button_label, disabled=run_disabled, use_container_width=True):
@@ -1295,6 +1443,7 @@ with time_tab:
                         interval_minutes,
                         target.get("id", ""),
                         selected_output.get("python_name", ""),
+                        deviation_masks_by_group if is_total_formula else None,
                     )
                     st.session_state.time_result = time_result
                     st.session_state.time_meta = {
@@ -1313,6 +1462,7 @@ with time_tab:
                         "missing_components": display_info.get("missing_components", []),
                         "component_columns": display_info.get("component_columns", {}),
                         "component_totals": display_info.get("component_totals", {}),
+                        "component_period_counts": display_info.get("component_period_counts", {}),
                         "selected_period_count": display_info.get("selected_period_count"),
                         "selector_warning": display_info.get("selector_warning", ""),
                     }
@@ -1331,8 +1481,13 @@ with time_tab:
             tab_labels = ["主体总额对比", "汇总数据表"] if is_subject_totals else ["时序结果曲线", "时序数据表"]
             result_tab, data_tab = st.tabs(tab_labels)
             totals = time_meta.get("component_totals", {}) if is_subject_totals else {}
+            period_counts = time_meta.get("component_period_counts", {}) if is_subject_totals else {}
             mode_column = "主体类型/计算模式"
-            totals_frame = pd.DataFrame({mode_column: list(totals), "执行偏差获利总额": list(totals.values())})
+            totals_frame = pd.DataFrame({
+                mode_column: list(totals),
+                "执行偏差时段数": [period_counts.get(label, 0) for label in totals],
+                "执行偏差获利总额": list(totals.values()),
+            })
             with result_tab:
                 if is_subject_totals:
                     if totals:
@@ -1344,7 +1499,7 @@ with time_tab:
                         summary1.metric("已计算模式", len(totals_frame))
                         summary2.metric("总额为 0 的模式", len(zero_subjects))
                         selected_period_count = time_meta.get("selected_period_count")
-                        summary3.metric("纳入汇总的偏差时段", selected_period_count if selected_period_count is not None else "—")
+                        summary3.metric("六种模式偏差时段合计", selected_period_count if selected_period_count is not None else "—")
                         fig = px.bar(
                             totals_frame,
                             x=mode_column,
