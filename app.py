@@ -1235,10 +1235,11 @@ with time_tab:
                         x="时间",
                         y="功率（MW）",
                         color="功率类型",
+                        title=f"{group_label}指令功率与实际功率时序对比",
                         template="plotly_white",
                         color_discrete_map={"指令功率": "#8a9a96", "实际功率": "#008c74"},
                     )
-                    mode_fig.update_layout(height=330, margin=dict(l=20, r=20, t=20, b=20), hovermode="x unified")
+                    mode_fig.update_layout(height=350, margin=dict(l=20, r=20, t=55, b=20), hovermode="x unified")
                     st.plotly_chart(style_chart(mode_fig), use_container_width=True)
                     with st.expander(f"查看{group_label}偏差时段判定明细", expanded=False):
                         st.dataframe(judgement, use_container_width=True, height=360, hide_index=True)
