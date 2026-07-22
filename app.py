@@ -29,14 +29,14 @@ st.markdown("""
 :root{--sg:#008c74;--sg-deep:#005b4d;--sg-dark:#073b35;--mint:#eaf6f2;--gold:#c9a75d;--ink:#172b28;--muted:#667b77;--line:#dbe8e4}
 .stApp{background:linear-gradient(180deg,#f7faf9 0,#f3f8f6 52%,#f8faf9 100%)}
 html,body,[class*=css]{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",Arial,sans-serif;color:var(--ink)}
-.block-container{max-width:1500px;padding-top:1.15rem;padding-bottom:3rem}
+.block-container{max-width:1500px;padding-top:4.25rem;padding-bottom:3rem}
 [data-testid=stSidebar]{background:linear-gradient(180deg,#063d36 0%,#075247 58%,#04352f 100%);border-right:1px solid rgba(255,255,255,.1)}
 [data-testid=stSidebar] *{color:#f1fbf8!important}
 [data-testid=stSidebar] hr{border-color:rgba(255,255,255,.14)}
 [data-testid=stSidebar] [data-testid=stAlert]{background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.14)}
-.masthead{display:flex;align-items:center;justify-content:space-between;padding:12px 3px 18px;border-bottom:1px solid var(--line);margin-bottom:18px}
-.brand{display:flex;align-items:center;gap:12px}.brand-mark{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;background:linear-gradient(145deg,#00a987,#007963);color:white;font-size:23px;font-weight:800;box-shadow:0 8px 20px rgba(0,140,116,.22)}
-.brand-cn{font-size:19px;font-weight:800;letter-spacing:2px;color:#123b35}.brand-en{font-size:9px;letter-spacing:2.4px;color:#6d827e;margin-top:2px}.project-name{font-size:17px;font-weight:700;color:#264943}.project-tag{display:inline-block;margin-left:10px;padding:4px 9px;border-radius:6px;background:#e8f4f0;color:#08745f;font-size:11px;font-weight:700;border:1px solid #cde6de}
+.masthead{display:flex;align-items:center;justify-content:space-between;min-height:64px;padding:8px 3px 18px;border-bottom:1px solid var(--line);margin-bottom:18px}
+.brand{display:flex;align-items:center;gap:12px;min-height:48px}.brand-mark{display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;line-height:1;overflow:visible;border-radius:12px;background:linear-gradient(145deg,#00a987,#007963);color:white;font-size:23px;font-weight:800;box-shadow:0 8px 20px rgba(0,140,116,.22)}
+.brand-cn{font-size:19px;font-weight:800;letter-spacing:1px;color:#123b35;white-space:nowrap}.brand-en{font-size:10px;letter-spacing:1.4px;color:#6d827e;margin-top:3px}.project-name{font-size:17px;font-weight:700;color:#264943}.project-tag{display:inline-block;margin-left:10px;padding:4px 9px;border-radius:6px;background:#e8f4f0;color:#08745f;font-size:11px;font-weight:700;border:1px solid #cde6de}
 .hero{position:relative;overflow:hidden;padding:38px 40px;border-radius:20px;color:white;margin:0 0 20px;background:radial-gradient(circle at 87% 12%,rgba(94,211,174,.24),transparent 30%),linear-gradient(118deg,#063a34 0%,#006b59 56%,#008c74 100%);box-shadow:0 16px 42px rgba(4,70,59,.18)}
 .hero:after{content:"";position:absolute;width:310px;height:310px;border:1px solid rgba(255,255,255,.1);border-radius:50%;right:-100px;top:-170px;box-shadow:0 0 0 44px rgba(255,255,255,.025),0 0 0 88px rgba(255,255,255,.018)}
 .hero h1{margin:0 0 12px;font-size:35px;line-height:1.25;letter-spacing:.5px;color:white}.hero p{margin:0;color:#d9eee8;font-size:16px;max-width:850px;line-height:1.8}.eyebrow{letter-spacing:2.4px;font-size:11px;color:#93dfc9;font-weight:700;margin-bottom:10px}.flow{display:flex;gap:8px;flex-wrap:wrap;margin-top:23px}.flow span{padding:7px 12px;border-radius:7px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.08);font-size:12px;color:#e7f7f2}
@@ -399,7 +399,7 @@ service_status = "运行正常" if config.is_llm_configured() else "待配置"
 st.markdown(
     f"""
 <div class="masthead">
-  <div class="brand"><div class="brand-mark">电</div><div><div class="brand-cn">国家电网</div><div class="brand-en">STATE GRID</div></div></div>
+  <div class="brand"><div class="brand-mark">电</div><div><div class="brand-cn">黑龙江省电力交易中心</div><div class="brand-en">电力交易服务平台</div></div></div>
   <div class="project-name">电力交易政策智能仿真平台 <span class="project-tag">内部演示</span></div>
 </div>
 <div class="hero">
