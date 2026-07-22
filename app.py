@@ -433,7 +433,13 @@ def aggregate_display_for_scalar_output(
                     group = "coal"
                 elif ("独立储能" in text or "storage" in text) and ("放电" in text or "discharge" in text):
                     group = "storage_discharge"
-                elif ("虚拟电厂" in text or "vpp" in text) and ("放电" in text or "discharge" in text):
+                elif (
+                    ("虚拟电厂" in text or "vpp" in text)
+                    and any(keyword in text for keyword in ("放电", "发电", "discharge", "generation", "generator"))
+                    and not any(keyword in text for keyword in ("用电", "负荷", "load", "charge"))
+                ):
+                    # 政策原文可能称“虚拟电厂发电模式”，业务口径上对应
+                    # 虚拟电厂向系统放电，统一归入 vpp_discharge。
                     group = "vpp_discharge"
                 if group and group not in grouped:
                     grouped[group] = (python_name, array.reshape(-1).astype(float))
@@ -442,6 +448,11 @@ def aggregate_display_for_scalar_output(
             market_series = np.sum([item[1] for item in grouped.values()], axis=0)
             included = [group_labels[key] for key in group_labels if key in grouped]
             missing = [group_labels[key] for key in group_labels if key not in grouped]
+            component_columns = {
+                group_labels[key]: grouped[key][0]
+                for key in group_labels
+                if key in grouped
+            }
             return {
                 "mode": "market_aggregate",
                 "series_name": "R_market_execution_deviation_it",
@@ -450,6 +461,7 @@ def aggregate_display_for_scalar_output(
                 "total": float(np.sum(market_series)),
                 "included_components": included,
                 "missing_components": missing,
+                "component_columns": component_columns,
             }
 
     def base_name(name: str) -> str:
@@ -511,6 +523,7 @@ def aggregate_display_for_scalar_output(
         "total": final_target,
         "included_components": [],
         "missing_components": [],
+        "component_columns": {},
     }
 
 
@@ -1023,6 +1036,7 @@ with time_tab:
                         "aggregate_total": display_info.get("total"),
                         "included_components": display_info.get("included_components", []),
                         "missing_components": display_info.get("missing_components", []),
+                        "component_columns": display_info.get("component_columns", {}),
                     }
             except Exception as exc:
                 st.error(f"时序仿真失败：{type(exc).__name__}: {exc}")
@@ -1039,11 +1053,32 @@ with time_tab:
                 if y_name in time_df.columns:
                     if time_meta.get("aggregate_total") is not None:
                         metric_title = "当前场景四类主体偏差获利总额" if time_meta.get("display_mode") == "market_aggregate" else "当前场景偏差获利总和"
-                        st.metric(metric_title, f"{float(time_meta['aggregate_total']):,.4f}")
+                        result_values = pd.to_numeric(time_df[y_name], errors="coerce").to_numpy(dtype=float)
+                        zero_mask = np.isfinite(result_values) & np.isclose(result_values, 0.0, atol=1e-9, rtol=0.0)
+                        metric_total, metric_zero = st.columns(2)
+                        metric_total.metric(metric_title, f"{float(time_meta['aggregate_total']):,.4f}")
+                        zero_title = "已识别项合计为0的时段" if time_meta.get("missing_components") else "四类合计为0的时段"
+                        metric_zero.metric(zero_title, f"{int(zero_mask.sum())} / {len(time_df)}")
                         if time_meta.get("included_components"):
                             st.caption("已汇总：" + "、".join(time_meta["included_components"]))
                         if time_meta.get("missing_components"):
                             st.warning("未识别到以下组成项：" + "、".join(time_meta["missing_components"]))
+                        if zero_mask.any():
+                            component_columns = time_meta.get("component_columns", {})
+                            detail_columns = ["时间"] + [
+                                column for column in component_columns.values() if column in time_df.columns
+                            ] + [y_name]
+                            # 保持列顺序，同时去除目标列与组成项重名造成的重复。
+                            detail_columns = list(dict.fromkeys(detail_columns))
+                            zero_details = time_df.loc[zero_mask, detail_columns].copy()
+                            zero_details = zero_details.rename(
+                                columns={
+                                    **{column: label for label, column in component_columns.items()},
+                                    y_name: "四类主体时段合计",
+                                }
+                            )
+                            with st.expander("查看合计为 0 的具体时点及组成项明细"):
+                                st.dataframe(zero_details, use_container_width=True, hide_index=True)
                     fig = px.line(time_df, x="时间", y=y_name, markers=True, template="plotly_white", color_discrete_sequence=["#008c74"])
                     fig.update_traces(line=dict(width=2.7), marker=dict(size=4))
                     chart_suffix = "四类主体各时段合计" if time_meta.get("display_mode") == "market_aggregate" else "时序变化"
