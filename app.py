@@ -194,6 +194,56 @@ def stable_variable_sort_key(variable: dict) -> tuple[str, str]:
     return stable_variable_identity(variable), str(variable.get("python_name") or "")
 
 
+def variable_search_text(variable: dict) -> str:
+    return " ".join(
+        str(variable.get(key, "") or "").lower()
+        for key in ("python_name", "symbol", "name", "description")
+    )
+
+
+def is_deviation_period_set(variable: dict) -> bool:
+    text = variable_search_text(variable)
+    identity = stable_variable_identity(variable)
+    return (
+        any(keyword in text for keyword in ("执行偏差时段集合", "执行偏差时段集", "偏差时段集合", "deviation period"))
+        or (identity.startswith("d") and any(keyword in text for keyword in ("执行偏差", "deviation")))
+    )
+
+
+def is_allowed_deviation_rate(variable: dict) -> bool:
+    text = variable_search_text(variable)
+    identity = stable_variable_identity(variable)
+    return (
+        any(keyword in text for keyword in ("允许偏差率", "允许偏差", "allowed deviation", "tolerance"))
+        or identity in {"m2", "m_2"}
+    )
+
+
+def power_series_role(variable: dict) -> str | None:
+    """Classify the two source series used to derive execution-deviation periods."""
+    text = variable_search_text(variable)
+    identity = stable_variable_identity(variable)
+    is_power = any(keyword in text for keyword in ("功率", "power")) or identity.startswith("p")
+    if not is_power:
+        return None
+    if any(keyword in text for keyword in ("指令功率", "下达的出力指令", "dispatch", "instruction", "zhiling")):
+        return "instruction"
+    if any(keyword in text for keyword in ("实际功率", "实时发电功率", "实际发（放）电或用（充）电功率", "actual", "shiji")):
+        return "actual"
+    return None
+
+
+def as_period_array(value: Any, periods: int) -> np.ndarray | None:
+    if callable(value):
+        return None
+    array = np.asarray(value, dtype=float)
+    if array.ndim == 0 or array.size == 1:
+        return np.full(periods, float(array.reshape(-1)[0]), dtype=float)
+    if array.size == periods:
+        return array.reshape(-1).astype(float)
+    return None
+
+
 def stable_series_randomness(random_seed: int, variable: dict) -> tuple[float, np.random.Generator]:
     """Bind phase and random draws to the variable itself, not its card position."""
     identity = stable_variable_identity(variable)
@@ -958,6 +1008,13 @@ with time_tab:
         selected_code = formula_subset(st.session_state.code, target.get("id"))
         leaves, _ = variables(selected_code)
         leaves = sorted(leaves, key=stable_variable_sort_key)
+        deviation_set_variables = [variable for variable in leaves if is_deviation_period_set(variable)]
+        allowed_rate_variables = [variable for variable in leaves if is_allowed_deviation_rate(variable)]
+        automatically_derived_names = {
+            variable["python_name"]
+            for variable in deviation_set_variables + (allowed_rate_variables if deviation_set_variables else [])
+        }
+        editable_leaves = [variable for variable in leaves if variable["python_name"] not in automatically_derived_names]
         target_outputs = target.get("output_params", [])
         output_index = st.selectbox(
             "观察结果指标",
@@ -979,8 +1036,23 @@ with time_tab:
         preview_data: dict[str, Any] = {"时间": timestamps}
         scenario_inputs: list[dict[str, Any]] = []
 
-        input_columns = st.columns(min(3, max(1, len(leaves))))
-        for index, variable in enumerate(leaves):
+        allowed_deviation_percent: float | None = None
+        if deviation_set_variables:
+            threshold1, threshold2 = st.columns([1, 2])
+            with threshold1:
+                allowed_deviation_percent = float(st.number_input(
+                    "允许偏差率 M2（%）",
+                    min_value=0.0,
+                    max_value=100.0,
+                    value=5.0,
+                    step=0.5,
+                    key=f"time_allowed_deviation_{target.get('id')}",
+                ))
+            with threshold2:
+                st.info("执行偏差时段集合 D 由系统自动判定：偏差率超过 M2 且指令功率不为 0 时记为 1，否则记为 0。")
+
+        input_columns = st.columns(min(3, max(1, len(editable_leaves))))
+        for index, variable in enumerate(editable_leaves):
             name = variable["python_name"]
             label = variable.get("name") or variable.get("symbol") or name
             with input_columns[index % len(input_columns)]:
@@ -1028,6 +1100,81 @@ with time_tab:
                         "noise_percent": float(noise),
                     })
 
+        deviation_judgement: pd.DataFrame | None = None
+        deviation_derivation_error = ""
+        if deviation_set_variables:
+            role_variables: dict[str, list[dict]] = {"actual": [], "instruction": []}
+            for variable in editable_leaves:
+                role = power_series_role(variable)
+                if role:
+                    role_variables[role].append(variable)
+
+            def role_priority(variable: dict) -> tuple[int, str]:
+                text = variable_search_text(variable)
+                score = 0
+                if variable.get("kind") == "array":
+                    score += 20
+                if any(keyword in text for keyword in ("p_shiji", "p_zhiling", "实际功率", "指令功率")):
+                    score += 100
+                if any(keyword in text for keyword in ("电量", "energy", "q_")):
+                    score -= 80
+                return (-score, stable_variable_identity(variable))
+
+            actual_variable = sorted(role_variables["actual"], key=role_priority)[0] if role_variables["actual"] else None
+            instruction_variable = sorted(role_variables["instruction"], key=role_priority)[0] if role_variables["instruction"] else None
+            actual_series = as_period_array(supplied_by_python.get(actual_variable["python_name"]), periods) if actual_variable else None
+            instruction_series = as_period_array(supplied_by_python.get(instruction_variable["python_name"]), periods) if instruction_variable else None
+            if actual_series is None or instruction_series is None:
+                deviation_derivation_error = "未找到可用于自动判定的实际功率和指令功率序列，请检查变量识别结果。"
+                deviation_mask = np.zeros(periods, dtype=bool)
+                deviation_rate = np.zeros(periods, dtype=float)
+            else:
+                valid_instruction = np.isfinite(instruction_series) & (np.abs(instruction_series) > 1e-12)
+                deviation_rate = np.zeros(periods, dtype=float)
+                deviation_rate[valid_instruction] = (
+                    np.abs(actual_series[valid_instruction] - instruction_series[valid_instruction])
+                    / np.abs(instruction_series[valid_instruction])
+                )
+                threshold_fraction = float(allowed_deviation_percent or 0.0) / 100.0
+                deviation_mask = valid_instruction & np.isfinite(actual_series) & (deviation_rate > threshold_fraction)
+                deviation_judgement = pd.DataFrame({
+                    "时间": timestamps,
+                    "实际功率": actual_series,
+                    "指令功率": instruction_series,
+                    "执行偏差率（%）": deviation_rate * 100.0,
+                    "允许偏差率 M2（%）": float(allowed_deviation_percent or 0.0),
+                    "是否为执行偏差时段": np.where(deviation_mask, "是", "否"),
+                    "D": deviation_mask.astype(int),
+                })
+
+            for variable in deviation_set_variables:
+                name = variable["python_name"]
+                supplied_by_python[name] = deviation_mask.tolist()
+                preview_data[name] = deviation_mask.astype(int)
+                scenario_inputs.append({
+                    "variable": stable_variable_identity(variable),
+                    "mode": "自动判定",
+                    "allowed_deviation_percent": float(allowed_deviation_percent or 0.0),
+                    "actual_variable": actual_variable.get("python_name") if actual_variable else None,
+                    "instruction_variable": instruction_variable.get("python_name") if instruction_variable else None,
+                })
+            for variable in allowed_rate_variables:
+                name = variable["python_name"]
+                supplied_by_python[name] = float(allowed_deviation_percent or 0.0) / 100.0
+                preview_data[name] = np.full(periods, float(allowed_deviation_percent or 0.0) / 100.0)
+
+            if deviation_derivation_error:
+                st.error(deviation_derivation_error)
+            elif deviation_judgement is not None:
+                valid_count = int(deviation_mask.sum())
+                invalid_command_count = int((np.abs(instruction_series) <= 1e-12).sum())
+                judge1, judge2, judge3 = st.columns(3)
+                judge1.metric("执行偏差时段", f"{valid_count} / {periods}")
+                judge2.metric("非执行偏差时段", periods - valid_count)
+                judge3.metric("指令功率为 0 的时段", invalid_command_count)
+                with st.expander("查看执行偏差时段自动判定明细", expanded=False):
+                    st.dataframe(deviation_judgement, use_container_width=True, height=420, hide_index=True)
+
         preview_frame = pd.DataFrame(preview_data)
         preview_columns = [column for column in preview_frame.columns if column != "时间"]
         with st.expander("预览输入参数时间序列", expanded=False):
@@ -1054,7 +1201,8 @@ with time_tab:
         st.write("")
         is_total_formula = target.get("id") == "total_execution_deviation_profit"
         run_button_label = "▶ 运行主体总额计算" if is_total_formula else "▶ 运行时序仿真"
-        if st.button(run_button_label, disabled=not selected_output, use_container_width=True):
+        run_disabled = not selected_output or bool(deviation_derivation_error)
+        if st.button(run_button_label, disabled=run_disabled, use_container_width=True):
             try:
                 with st.spinner(f"正在汇总 {periods} 个时段…" if is_total_formula else f"正在计算 {periods} 个时段…"):
                     time_result, failures, display_info = run_time_simulation(
