@@ -191,7 +191,7 @@ def code_symbol_mapping(code: dict | None) -> dict[str, str]:
 def render_variable_table(rows: list[dict], python_names: dict[str, str]) -> None:
     with st.container(height=350, border=True):
         head = st.columns([1.25, 1.1, 1.25, 2.4])
-        for column, title in zip(head, ["政策符号", "Python变量", "名称", "含义"]):
+        for column, title in zip(head, ["政策符号", "执行变量", "名称", "含义"]):
             column.markdown(f"**{title}**")
         st.divider()
         for row in rows:
@@ -211,7 +211,7 @@ def render_code_mapping(formula: dict) -> None:
             rows.append({
                 "方向": direction,
                 "政策符号": item.get("symbol", ""),
-                "Python变量": item.get("python_name", ""),
+                "执行变量": item.get("python_name", ""),
                 "含义": item.get("name", ""),
             })
     if rows:
@@ -383,8 +383,8 @@ with st.sidebar:
         st.markdown(f"{'●' if done else '○'} &nbsp; {label}")
     st.divider()
     st.markdown("#### 智能引擎")
-    st.markdown(f"**{config.LLM_MODEL}**")
-    st.caption("DeepSeek · 结构化规则解析")
+    st.markdown("**政策规则解析模型**")
+    st.caption("结构化规则解析")
     if config.is_llm_configured():
         st.success("模型服务正常")
     else:
@@ -405,12 +405,12 @@ st.markdown(
 <div class="hero">
   <div class="eyebrow">DIGITAL POLICY COMPUTATION · 政策规则数字化验证</div>
   <h1>让政策规则可识别、可执行、可仿真</h1>
-  <p>面向电力交易政策计算场景，自动完成 Word 规则解析、数学公式识别、Python 代码生成与多场景量化分析，为政策研判和业务验证提供直观依据。</p>
+  <p>面向电力交易政策计算场景，自动完成 Word 规则解析、数学公式识别、可执行计算代码生成与多场景量化分析，为政策研判和业务验证提供直观依据。</p>
   <div class="flow"><span>政策文件接入</span><span>公式与变量识别</span><span>计算规则代码化</span><span>时序场景仿真</span><span>政策版本对比</span></div>
 </div>
 <div class="value-grid">
   <div class="value-item"><small>当前识别成果</small><strong><span class="value-dot"></span>{formula_count} 个计算公式</strong></div>
-  <div class="value-item"><small>智能解析引擎</small><strong><span class="value-dot"></span>DeepSeek</strong></div>
+  <div class="value-item"><small>智能解析引擎</small><strong><span class="value-dot"></span>规则解析模型</strong></div>
   <div class="value-item"><small>分析能力</small><strong><span class="value-dot"></span>时序仿真 · 版本对比</strong></div>
   <div class="value-item"><small>系统状态</small><strong><span class="value-dot"></span>{service_status}</strong></div>
 </div>
@@ -446,12 +446,12 @@ with build_tab:
                     for index, mathml in enumerate(st.session_state.word_formulas, 1):
                         st.markdown(f"**公式 {index}**")
                         st.markdown(mathml, unsafe_allow_html=True)
-        if st.button("✨ 使用 DeepSeek 解析政策并生成代码",use_container_width=True):
+        if st.button("✨ 智能解析政策并生成代码",use_container_width=True):
             try:
                 with st.status("正在理解政策规则…",expanded=True) as status:
                     llm=OpenAICompatClient(); st.write("识别公式、变量与依赖关系")
                     ext=Extractor(llm).extract(st.session_state.text); st.write("校验计算顺序")
-                    processed=Processor().process(ext); st.write("生成可执行 Python 代码")
+                    processed=Processor().process(ext); st.write("生成可执行计算代码")
                     st.session_state.extraction=ext; st.session_state.code=CodeGenerator(llm).generate(processed)
                     status.update(label="解析与代码生成完成",state="complete",expanded=False)
             except Exception as exc: st.error(f"处理失败：{type(exc).__name__}: {exc}")
@@ -470,7 +470,7 @@ with build_tab:
         rows=[{"符号":v.get("symbol",""),"名称":v.get("name",""),"含义":v.get("description",""),"角色":v.get("role","")} for f in fs for v in f.get("variables",[])]
         unique_rows = list({_symbol_key(row["符号"]): row for row in rows if row["符号"]}.values())
         with right: render_variable_table(unique_rows, code_symbol_mapping(st.session_state.code))
-        st.markdown('<div class="section"><span class="step">03</span>自动生成的 Python 代码</div>',unsafe_allow_html=True)
+        st.markdown('<div class="section"><span class="step">03</span>自动生成的计算代码</div>',unsafe_allow_html=True)
         code_fs=st.session_state.code.get("formulas",[])
         source_by_id = {f.get("id"): f for f in fs}
         if code_fs:
@@ -485,10 +485,10 @@ with build_tab:
             meta1, meta2, meta3 = st.columns(3)
             meta1.markdown(f'<div class="metric"><small>公式 ID</small><strong style="font-size:16px">{generated.get("id", "—")}</strong></div>', unsafe_allow_html=True)
             meta2.markdown(f'<div class="metric"><small>政策公式名称</small><strong style="font-size:16px">{source.get("name", "—")}</strong></div>', unsafe_allow_html=True)
-            meta3.markdown(f'<div class="metric"><small>Python 入口函数</small><strong style="font-size:16px">{generated.get("entry_function", "—")}</strong></div>', unsafe_allow_html=True)
+            meta3.markdown(f'<div class="metric"><small>执行入口函数</small><strong style="font-size:16px">{generated.get("entry_function", "—")}</strong></div>', unsafe_allow_html=True)
             st.markdown("**对应的政策公式**")
             st.latex(_clean_latex(source.get("latex", "")))
-            with st.expander("查看政策符号与 Python 变量映射", expanded=True):
+            with st.expander("查看政策符号与执行变量映射", expanded=True):
                 render_code_mapping(generated)
             st.code(generated.get("code", ""), language="python", line_numbers=True)
 
@@ -544,7 +544,7 @@ if False:  # Legacy parameter-sensitivity UI retained temporarily but intentiona
                 "high": r2.number_input("最大值", value=1.0, key=f"sim_hi_{target.get('id')}_{scan_name}", format="%.6f"),
                 "step": r3.number_input("步长", value=0.1, min_value=0.000001, key=f"sim_step_{target.get('id')}_{scan_name}", format="%.6f"),
             }
-            st.caption(f"横轴：{scan_variable.get('name') or scan_name}　政策符号：{scan_variable.get('symbol', '')}　Python变量：{scan_name}")
+            st.caption(f"横轴：{scan_variable.get('name') or scan_name}　政策符号：{scan_variable.get('symbol', '')}　执行变量：{scan_name}")
 
         fixed_leaves = [v for v in leaves if not scan_variable or v["python_name"] != scan_variable["python_name"]]
         if fixed_leaves:
@@ -558,7 +558,7 @@ if False:  # Legacy parameter-sensitivity UI retained temporarily but intentiona
                         st.markdown(f"**{label}**")
                         symbol = _clean_latex(variable.get("symbol", ""))
                         if symbol: st.markdown(f"${symbol}$")
-                        st.caption(f"Python变量：{name}")
+                        st.caption(f"执行变量：{name}")
                         if variable.get("kind") == "function":
                             st.caption("函数形式：C(P) = a + bP")
                             a_value = st.number_input("常数项 a", value=100.0, key=f"sim_a_{target.get('id')}_{name}")
@@ -724,7 +724,7 @@ with time_tab:
                     symbol = _clean_latex(variable.get("symbol", ""))
                     if symbol:
                         st.markdown(f"${symbol}$")
-                    st.caption(f"Python变量：{name} · 类型：{variable.get('kind', 'scalar')}")
+                    st.caption(f"执行变量：{name} · 类型：{variable.get('kind', 'scalar')}")
                     if variable.get("kind") == "function":
                         st.caption("函数形式：C(P) = a + bP")
                         a_value = st.number_input("常数项 a", value=100.0, key=f"time_a_{target.get('id')}_{name}")
