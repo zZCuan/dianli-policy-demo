@@ -204,7 +204,7 @@ def stable_series_randomness(random_seed: int, variable: dict) -> tuple[float, n
 
 
 @st.cache_data(show_spinner=False)
-def parse_policy_cached(text: str, fingerprint: str, model_name: str, cache_version: str = "policy-parser-v2") -> tuple[dict, dict]:
+def parse_policy_cached(text: str, fingerprint: str, model_name: str, cache_version: str = "policy-parser-v3-kind-fix") -> tuple[dict, dict]:
     """Reuse identical extraction and code-generation results across browser sessions."""
     del fingerprint, model_name, cache_version
     llm = OpenAICompatClient()

@@ -6,7 +6,7 @@
 from config import LLM_CODEGEN_TEMPERATURE
 from llm.base import LLMClient
 from prompts import codegen as codegen_prompt
-from schemas import validate_code_result
+from schemas import infer_kind, validate_code_result
 
 
 class CodeGenerator:
@@ -19,11 +19,61 @@ class CodeGenerator:
         result = self.llm.chat_json(
             system, user, temperature=LLM_CODEGEN_TEMPERATURE
         )
+        self._normalize_input_kinds(processed, result)
         errs = validate_code_result(result)
         errs.extend(self._validate_alignment(processed, result))
         if errs:
             raise ValueError("代码结果不符合契约: " + "; ".join(errs))
         return result
+
+    @staticmethod
+    def _symbol_key(value: object) -> str:
+        return "".join(str(value or "").split()).replace(r"\left", "").replace(r"\right", "")
+
+    @classmethod
+    def _normalize_input_kinds(cls, processed: dict, result: dict) -> None:
+        """用政策抽取阶段的逐变量判定校正模型生成的输入类型。
+
+        典型场景：公式同时包含报价函数 C_i(P) 和标量核定成本。
+        模型偶尔会把两者都标为 function；这里以源变量为准，避免运行时
+        出现“函数与浮点数比较”的 TypeError。
+        """
+        source_formulas = {
+            formula.get("id"): formula
+            for formula in processed.get("formulas", [])
+        }
+        global_hints: dict[str, str] = {}
+        for formula in processed.get("formulas", []):
+            context = " ".join(
+                str(formula.get(key, "") or "") for key in ("latex", "notes")
+            )
+            for variable in formula.get("variables", []):
+                symbol_key = cls._symbol_key(variable.get("symbol"))
+                if symbol_key:
+                    global_hints[symbol_key] = variable.get("kind_hint") or infer_kind(
+                        variable, context
+                    )
+
+        for generated_formula in result.get("formulas", []):
+            source = source_formulas.get(generated_formula.get("id"), {})
+            context = " ".join(
+                str(source.get(key, "") or "") for key in ("latex", "notes")
+            )
+            local_variables = {
+                cls._symbol_key(variable.get("symbol")): variable
+                for variable in source.get("variables", [])
+            }
+            for param in generated_formula.get("input_params", []):
+                symbol_key = cls._symbol_key(param.get("symbol"))
+                source_variable = local_variables.get(symbol_key)
+                if source_variable is not None:
+                    param["kind"] = source_variable.get("kind_hint") or infer_kind(
+                        source_variable, context
+                    )
+                elif symbol_key in global_hints:
+                    param["kind"] = global_hints[symbol_key]
+                else:
+                    param["kind"] = infer_kind(param, context)
 
     @staticmethod
     def _validate_alignment(processed: dict, result: dict) -> list[str]:

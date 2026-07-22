@@ -21,10 +21,12 @@ class Processor:
 
         out = deepcopy(extraction)
         for f in out.get("formulas", []):
-            notes = f.get("notes", "") or ""
+            formula_context = " ".join(
+                str(f.get(key, "") or "") for key in ("latex", "notes")
+            )
             for v in f.get("variables", []):
                 # 不覆盖 codegen/上游已有的 kind，仅作提示
-                v.setdefault("kind_hint", infer_kind(v, notes))
+                v.setdefault("kind_hint", infer_kind(v, formula_context))
 
         try:
             order = topo_sort(

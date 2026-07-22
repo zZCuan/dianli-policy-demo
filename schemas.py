@@ -48,10 +48,19 @@ def infer_kind(variable: dict, formula_notes: str = "") -> str:
     symbol = variable.get("symbol", "")
     desc = variable.get("description", "") or ""
     name = variable.get("name", "") or ""
-    blob = f"{symbol} {name} {desc} {formula_notes}"
-    # 函数型：报价曲线 / 成本曲线 等
-    if any(k in blob for k in ("曲线", "函数", "function", "C_i")):
+    variable_text = f"{symbol} {name} {desc}"
+    # 只根据当前变量自身的名称/释义判定，不能因为同一公式中存在另一个
+    # 函数变量，就把所有变量都标记为 function。
+    if any(k in variable_text for k in ("曲线", "函数", "function")):
         return "function"
+    # 若当前符号在公式中确实以 f(...) 形式被调用，也应判定为函数。
+    compact_symbol = re.sub(r"\s+", "", str(symbol))
+    compact_formula = re.sub(r"\s+", "", str(formula_notes or ""))
+    compact_formula = compact_formula.replace(r"\left", "").replace(r"\right", "")
+    if compact_symbol:
+        bare_symbol = re.sub(r"\([^()]*\)$", "", compact_symbol)
+        if bare_symbol and re.search(re.escape(bare_symbol) + r"\(", compact_formula):
+            return "function"
     if _has_time_index(symbol):
         return "array"
     return "scalar"
