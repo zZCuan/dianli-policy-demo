@@ -1135,11 +1135,19 @@ with time_tab:
             for scenario_tab, (group_key, group_label, default_base, default_amplitude, default_instruction_noise, default_deviation_noise) in zip(scenario_tabs, DEVIATION_MODE_SCENARIOS):
                 with scenario_tab:
                     setting1, setting2, setting3, setting4 = st.columns(4)
+                    setting1.markdown(
+                        '<div style="min-height:28px;display:flex;align-items:baseline;gap:7px;flex-wrap:wrap">'
+                        '<span style="font-weight:600;color:#33413f">指令功率基准值（MW）</span>'
+                        '<small style="color:#7b8986">P<sub>指令,t</sub> = P<sub>0</sub> + 周期项 + 随机项</small>'
+                        '</div>',
+                        unsafe_allow_html=True,
+                    )
                     instruction_base = float(setting1.number_input(
                         "指令功率基准值（MW）",
                         value=default_base,
                         key=f"six_mode_base_{target.get('id')}_{group_key}",
                         format="%.3f",
+                        label_visibility="collapsed",
                     ))
                     instruction_amplitude = float(setting2.number_input(
                         "指令功率周期振幅（%）",
@@ -1157,6 +1165,13 @@ with time_tab:
                         step=0.5,
                         key=f"six_mode_instruction_noise_{target.get('id')}_{group_key}",
                     ))
+                    setting4.markdown(
+                        '<div style="min-height:28px;display:flex;align-items:baseline;gap:7px;flex-wrap:wrap">'
+                        '<span style="font-weight:600;color:#33413f">实际执行偏差标准差（%）</span>'
+                        '<small style="color:#7b8986">P<sub>实际,t</sub> = P<sub>指令,t</sub> × (1 + ε<sub>t</sub>)，ε<sub>t</sub> ~ N(0, σ²)</small>'
+                        '</div>',
+                        unsafe_allow_html=True,
+                    )
                     execution_deviation_noise = float(setting4.number_input(
                         "实际执行偏差标准差（%）",
                         min_value=0.0,
@@ -1164,6 +1179,7 @@ with time_tab:
                         value=default_deviation_noise,
                         step=0.5,
                         key=f"six_mode_actual_noise_{target.get('id')}_{group_key}",
+                        label_visibility="collapsed",
                     ))
 
                     instruction_variable = {
