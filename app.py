@@ -400,12 +400,12 @@ st.markdown(
     f"""
 <div class="masthead">
   <div class="brand"><div class="brand-mark">电</div><div><div class="brand-cn">黑龙江省电力交易中心</div><div class="brand-en">电力交易服务平台</div></div></div>
-  <div class="project-name">电力交易政策智能仿真平台 <span class="project-tag">内部演示</span></div>
+  <div class="project-name">黑龙江省电力交易政策规则智能模拟仿真平台(Demo)</div>
 </div>
 <div class="hero">
   <div class="eyebrow">DIGITAL POLICY COMPUTATION · 政策规则数字化验证</div>
-  <h1>让政策规则可识别、可执行、可仿真</h1>
-  <p>面向电力交易政策计算场景，自动完成 Word 规则解析、数学公式识别、可执行计算代码生成与多场景量化分析，为政策研判和业务验证提供直观依据。</p>
+  <h1>打造智能、严谨的电力交易政策规则模拟仿真平台</h1>
+  <p>面向电力交易政策规则场景，自动进行多场景量化分析与仿真模拟，为政策制定和业务验证提供科学可信的直观依据。</p>
   <div class="flow"><span>政策文件接入</span><span>公式与变量识别</span><span>计算规则代码化</span><span>时序场景仿真</span><span>政策版本对比</span></div>
 </div>
 <div class="value-grid">
