@@ -1136,9 +1136,9 @@ with time_tab:
                 with scenario_tab:
                     setting1, setting2, setting3, setting4 = st.columns(4)
                     setting1.markdown(
-                        '<div style="min-height:28px;display:flex;align-items:baseline;gap:7px;flex-wrap:wrap">'
-                        '<span style="font-weight:600;color:#33413f">指令功率基准值（MW）</span>'
-                        '<small style="color:#7b8986">P<sub>指令,t</sub> = P<sub>0</sub> + 周期项 + 随机项</small>'
+                        '<div style="height:58px;overflow:hidden">'
+                        '<div style="font-weight:600;color:#33413f;line-height:24px">指令功率基准值（MW）</div>'
+                        '<div style="color:#7b8986;font-size:12px;line-height:22px;white-space:nowrap">P<sub>指令,t</sub> = P<sub>0</sub> + 周期项 + 随机项</div>'
                         '</div>',
                         unsafe_allow_html=True,
                     )
@@ -1149,6 +1149,13 @@ with time_tab:
                         format="%.3f",
                         label_visibility="collapsed",
                     ))
+                    setting2.markdown(
+                        '<div style="height:58px;overflow:hidden">'
+                        '<div style="font-weight:600;color:#33413f;line-height:24px">指令功率周期振幅（%）</div>'
+                        '<div style="color:#7b8986;font-size:12px;line-height:22px;white-space:nowrap">周期项 = P<sub>0</sub> × A × sin(2πt/T + φ)</div>'
+                        '</div>',
+                        unsafe_allow_html=True,
+                    )
                     instruction_amplitude = float(setting2.number_input(
                         "指令功率周期振幅（%）",
                         min_value=0.0,
@@ -1156,7 +1163,15 @@ with time_tab:
                         value=default_amplitude,
                         step=1.0,
                         key=f"six_mode_amp_{target.get('id')}_{group_key}",
+                        label_visibility="collapsed",
                     ))
+                    setting3.markdown(
+                        '<div style="height:58px;overflow:hidden">'
+                        '<div style="font-weight:600;color:#33413f;line-height:24px">指令功率随机标准差（%）</div>'
+                        '<div style="color:#7b8986;font-size:12px;line-height:22px;white-space:nowrap">随机项 ~ N(0, (P<sub>0</sub>σ)²)</div>'
+                        '</div>',
+                        unsafe_allow_html=True,
+                    )
                     instruction_noise = float(setting3.number_input(
                         "指令功率随机标准差（%）",
                         min_value=0.0,
@@ -1164,11 +1179,12 @@ with time_tab:
                         value=default_instruction_noise,
                         step=0.5,
                         key=f"six_mode_instruction_noise_{target.get('id')}_{group_key}",
+                        label_visibility="collapsed",
                     ))
                     setting4.markdown(
-                        '<div style="min-height:28px;display:flex;align-items:baseline;gap:7px;flex-wrap:wrap">'
-                        '<span style="font-weight:600;color:#33413f">实际执行偏差标准差（%）</span>'
-                        '<small style="color:#7b8986">P<sub>实际,t</sub> = P<sub>指令,t</sub> × (1 + ε<sub>t</sub>)，ε<sub>t</sub> ~ N(0, σ²)</small>'
+                        '<div style="height:58px;overflow:hidden">'
+                        '<div style="font-weight:600;color:#33413f;line-height:24px">实际执行偏差标准差（%）</div>'
+                        '<div style="color:#7b8986;font-size:12px;line-height:22px;white-space:nowrap">P<sub>实际,t</sub> = P<sub>指令,t</sub> × (1 + ε<sub>t</sub>)，ε<sub>t</sub> ~ N(0, σ²)</div>'
                         '</div>',
                         unsafe_allow_html=True,
                     )
