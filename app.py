@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import io
 import itertools
+import json
+import re
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -176,6 +178,40 @@ def _clean_latex(value: str) -> str:
 
 def _symbol_key(value: str) -> str:
     return "".join(str(value or "").split())
+
+
+def stable_variable_identity(variable: dict) -> str:
+    """Return a stable semantic key independent of model output order and formatting."""
+    value = str(variable.get("symbol") or variable.get("name") or variable.get("python_name") or "")
+    value = _clean_latex(value)
+    value = re.sub(r"\\(?:text|mathrm|operatorname)\s*\{([^{}]*)\}", r"\1", value)
+    value = value.replace(r"\left", "").replace(r"\right", "")
+    normalized = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]+", "", value).lower()
+    return normalized or str(variable.get("python_name") or "variable").lower()
+
+
+def stable_variable_sort_key(variable: dict) -> tuple[str, str]:
+    return stable_variable_identity(variable), str(variable.get("python_name") or "")
+
+
+def stable_series_randomness(random_seed: int, variable: dict) -> tuple[float, np.random.Generator]:
+    """Bind phase and random draws to the variable itself, not its card position."""
+    identity = stable_variable_identity(variable)
+    digest = hashlib.sha256(f"{int(random_seed)}|{identity}".encode("utf-8")).digest()
+    variable_seed = int.from_bytes(digest[:8], "big", signed=False)
+    phase_fraction = int.from_bytes(digest[8:16], "big", signed=False) / float(2**64)
+    return 2 * np.pi * phase_fraction, np.random.default_rng(variable_seed)
+
+
+@st.cache_data(show_spinner=False)
+def parse_policy_cached(text: str, fingerprint: str, model_name: str, cache_version: str = "policy-parser-v2") -> tuple[dict, dict]:
+    """Reuse identical extraction and code-generation results across browser sessions."""
+    del fingerprint, model_name, cache_version
+    llm = OpenAICompatClient()
+    extraction = Extractor(llm).extract(text)
+    processed = Processor().process(extraction)
+    code = CodeGenerator(llm).generate(processed)
+    return extraction, code
 
 
 def code_symbol_mapping(code: dict | None) -> dict[str, str]:
@@ -449,10 +485,11 @@ with build_tab:
         if st.button("✨ 智能解析政策并生成代码",use_container_width=True):
             try:
                 with st.status("正在理解政策规则…",expanded=True) as status:
-                    llm=OpenAICompatClient(); st.write("识别公式、变量与依赖关系")
-                    ext=Extractor(llm).extract(st.session_state.text); st.write("校验计算顺序")
-                    processed=Processor().process(ext); st.write("生成可执行计算代码")
-                    st.session_state.extraction=ext; st.session_state.code=CodeGenerator(llm).generate(processed)
+                    st.write("识别公式、变量与依赖关系")
+                    ext, generated_code = parse_policy_cached(st.session_state.text, st.session_state.fingerprint, config.LLM_MODEL)
+                    st.write("校验计算顺序")
+                    st.write("生成可执行计算代码")
+                    st.session_state.extraction=ext; st.session_state.code=generated_code
                     status.update(label="解析与代码生成完成",state="complete",expanded=False)
             except Exception as exc: st.error(f"处理失败：{type(exc).__name__}: {exc}")
     if st.session_state.code:
@@ -693,6 +730,7 @@ with time_tab:
         source = source_by_id.get(target.get("id"), {})
         selected_code = formula_subset(st.session_state.code, target.get("id"))
         leaves, _ = variables(selected_code)
+        leaves = sorted(leaves, key=stable_variable_sort_key)
         target_outputs = target.get("output_params", [])
         output_index = st.selectbox(
             "观察结果指标",
@@ -710,9 +748,9 @@ with time_tab:
         periods = int(time3.number_input("时段数量", min_value=2, max_value=1000, value=96, step=1, key=f"time_periods_{target.get('id')}"))
         random_seed = int(time4.number_input("随机种子", min_value=0, value=2026, step=1, key=f"time_seed_{target.get('id')}"))
         timestamps = pd.date_range(start=pd.Timestamp(start_date), periods=periods, freq=f"{interval_minutes}min")
-        rng = np.random.default_rng(random_seed)
         supplied_by_python: dict[str, Any] = {}
         preview_data: dict[str, Any] = {"时间": timestamps}
+        scenario_inputs: list[dict[str, Any]] = []
 
         input_columns = st.columns(min(3, max(1, len(leaves))))
         for index, variable in enumerate(leaves):
@@ -730,6 +768,7 @@ with time_tab:
                         a_value = st.number_input("常数项 a", value=100.0, key=f"time_a_{target.get('id')}_{name}")
                         b_value = st.number_input("一次项 b", value=0.4, key=f"time_b_{target.get('id')}_{name}")
                         supplied_by_python[name] = lambda p, a=a_value, b=b_value: a + b * np.asarray(p, dtype=float)
+                        scenario_inputs.append({"variable": stable_variable_identity(variable), "mode": "function", "a": float(a_value), "b": float(b_value)})
                         continue
 
                     default_mode = "周期 + 随机" if variable.get("kind") == "array" else "固定值"
@@ -750,9 +789,17 @@ with time_tab:
                         supplied_by_python[name] = base
                         preview_data[name] = np.full(periods, base)
                     else:
-                        series = make_time_series(base, mode, amplitude, noise, periods, index * 0.65, rng)
+                        phase, variable_rng = stable_series_randomness(random_seed, variable)
+                        series = make_time_series(base, mode, amplitude, noise, periods, phase, variable_rng)
                         supplied_by_python[name] = series.tolist()
                         preview_data[name] = series
+                    scenario_inputs.append({
+                        "variable": stable_variable_identity(variable),
+                        "mode": mode,
+                        "base": float(base),
+                        "amplitude_percent": float(amplitude),
+                        "noise_percent": float(noise),
+                    })
 
         preview_frame = pd.DataFrame(preview_data)
         preview_columns = [column for column in preview_frame.columns if column != "时间"]
@@ -765,9 +812,17 @@ with time_tab:
                     preview_fig.update_layout(height=390, margin=dict(l=20, r=20, t=20, b=20), hovermode="x unified")
                     st.plotly_chart(style_chart(preview_fig), use_container_width=True)
 
+        scenario_config = {
+            "start_date": str(start_date),
+            "interval_minutes": interval_minutes,
+            "periods": periods,
+            "random_seed": random_seed,
+            "inputs": scenario_inputs,
+        }
+        scenario_fingerprint = hashlib.sha256(json.dumps(scenario_config, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:12].upper()
         dependency_count = max(0, len(selected_code.get("formulas", [])) - 1)
-        info1, info2, info3 = st.columns(3)
-        for column, label, value in [(info1, "时段数量", periods), (info2, "依赖公式", dependency_count), (info3, "目标输出", selected_output.get("python_name", "—"))]:
+        info1, info2, info3, info4 = st.columns(4)
+        for column, label, value in [(info1, "时段数量", periods), (info2, "依赖公式", dependency_count), (info3, "目标输出", selected_output.get("python_name", "—")), (info4, "场景指纹", scenario_fingerprint)]:
             column.markdown(f'<div class="metric"><small>{label}</small><strong style="font-size:18px">{value}</strong></div>', unsafe_allow_html=True)
         st.write("")
         if st.button("▶ 运行时序仿真", disabled=not selected_output, use_container_width=True):
@@ -781,6 +836,8 @@ with time_tab:
                         "y": selected_output.get("python_name"),
                         "y_name": selected_output.get("name") or selected_output.get("python_name"),
                         "failures": failures,
+                        "scenario_fingerprint": scenario_fingerprint,
+                        "scenario_config": scenario_config,
                     }
             except Exception as exc:
                 st.error(f"时序仿真失败：{type(exc).__name__}: {exc}")
@@ -812,6 +869,13 @@ with compare_tab:
         st.markdown('<div class="section"><span class="step">06</span>政策变化影响对比</div>',unsafe_allow_html=True)
         base_meta = base.get("time_meta", {})
         current_meta = st.session_state.time_meta or {}
+        base_scenario = base_meta.get("scenario_fingerprint")
+        current_scenario = current_meta.get("scenario_fingerprint")
+        if base_scenario and current_scenario:
+            if base_scenario == current_scenario:
+                st.success(f"两次仿真使用相同输入场景：{base_scenario}")
+            else:
+                st.warning(f"两次仿真的输入场景不同：基准 {base_scenario}，当前 {current_scenario}。请统一时间轴、随机种子及全部参数后再比较。")
         base_formulas = base.get("formulas", [])
         current_formulas = formula_entries(st.session_state.extraction)
         base_formula_id = base_meta.get("formula_id")
