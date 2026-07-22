@@ -37,8 +37,11 @@ SYSTEM_PROMPT = """你是 Python 工程师。用户会给你一段 JSON，描述
      X_prev[1:] = X[:-1]
    不要把 t-1 变量声明为单独输入。
 6. 函数型变量（如报价曲线 C_i）按函数调用：data["C_i"](P_avg)，返回值可能是标量或数组。
-7. 只能使用 numpy(别名 np)、math；禁止任何 I/O、import os/sys/subprocess、网络、文件操作。
-8. 函数结尾 return 一个 dict，键为各输出变量的 python 标识符，值为计算结果。
+7. 对 ``t∈D``、``Σ_{t∈D}`` 这类时段集合求和，D 是索引集合或布尔掩码，不是普通浮点序列：
+   - 若求和项在集合外本来就是 0，优先直接使用 np.sum(values)，不要把 D 声明为额外输入；
+   - 必须使用 D 时，先规范为布尔掩码或整数索引，禁止用浮点数组直接执行 values[D]。
+8. 只能使用 numpy(别名 np)、math；禁止任何 I/O、import os/sys/subprocess、网络、文件操作。
+9. 函数结尾 return 一个 dict，键为各输出变量的 python 标识符，值为计算结果。
 
 命名与映射要求：
 - 为每个变量取一个稳定的 python 标识符（python_name）：必须是合法的英文 snake_case，

@@ -124,7 +124,21 @@ class Executor:
                     "error": f"入口函数 {formula['entry_function']} 未定义", "outputs": {}}
 
         try:
-            out = self._call_timed(fn, data)
+            call_data = self._normalize_index_sets(formula, data)
+            try:
+                out = self._call_timed(fn, call_data)
+            except IndexError as exc:
+                # 若模型只给了 D_t 一类符号、没有写清“时段集合”，首次
+                # 调用可能仍把浮点数组用于索引。仅在出现该特定 NumPy
+                # 错误时扩大识别范围并重试一次。
+                if "arrays used as indices" not in str(exc):
+                    raise
+                retry_data = self._normalize_index_sets(
+                    formula, data, include_symbolic_sets=True
+                )
+                if retry_data is data:
+                    raise
+                out = self._call_timed(fn, retry_data)
         except _ExecTimeout:
             return {"formula_id": fid, "success": False,
                     "error": f"执行超时(>{self.timeout}s)", "outputs": {}}
@@ -136,6 +150,48 @@ class Executor:
             return {"formula_id": fid, "success": False,
                     "error": f"入口函数应返回 dict，实际返回 {type(out).__name__}", "outputs": {}}
         return {"formula_id": fid, "success": True, "outputs": out, "error": None}
+
+    @staticmethod
+    def _normalize_index_sets(
+        formula: dict, data: dict, include_symbolic_sets: bool = False
+    ) -> dict:
+        """把集合型时段变量转换成可用于数组索引的整数位置。
+
+        大模型生成的求和代码可能形如 ``values[D_t]``。时序界面产生的
+        ``D_t`` 是浮点数组，而 NumPy 不允许浮点数组作为下标。对名称明确
+        表示“时段集合/索引集合”的输入，将非零位置转换为整数索引；普通
+        功率、电价等浮点序列保持不变。
+        """
+        normalized = data
+        for param in formula.get("input_params", []):
+            python_name = str(param.get("python_name", "") or "")
+            name_text = " ".join(
+                str(param.get(key, "") or "")
+                for key in ("name", "description", "symbol")
+            )
+            is_index_set = any(
+                keyword in name_text
+                for keyword in ("时段集合", "时段集", "索引集合", "有效时段", "偏差时段")
+            )
+            if include_symbolic_sets:
+                is_index_set = is_index_set or (
+                    python_name.startswith("D_") and param.get("kind") == "array"
+                )
+            if not is_index_set or python_name not in data:
+                continue
+
+            value = data[python_name]
+            if callable(value) or np.isscalar(value):
+                continue
+            array = np.asarray(value)
+            if array.dtype == np.bool_ or np.issubdtype(array.dtype, np.integer):
+                continue
+
+            if normalized is data:
+                normalized = dict(data)
+            finite_nonzero = np.isfinite(array) & (array != 0)
+            normalized[python_name] = np.flatnonzero(finite_nonzero)
+        return normalized
 
     def _call_timed(self, fn, data):
         # signal.alarm 仅在主线程可用；非主线程退化为无超时
