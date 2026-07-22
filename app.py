@@ -462,8 +462,8 @@ st.markdown(
 build_tab, time_tab, compare_tab = st.tabs(["政策解析与代码生成","时序仿真","政策版本对比"])
 with build_tab:
     st.markdown('<div class="section"><span class="step">01</span>上传政策文件</div>',unsafe_allow_html=True)
-    c1,c2=st.columns([1.55,1],gap="large")
-    with c1:
+    upload_area = st.container()
+    with upload_area:
         uploaded=st.file_uploader("上传 Word",type=["docx"],label_visibility="collapsed")
         if uploaded:
             raw=uploaded.getvalue(); fp=hashlib.sha256(raw).hexdigest()[:16] + "-omml-v1"
@@ -477,7 +477,6 @@ with build_tab:
                             st.session_state.baseline={"file":st.session_state.file,"formula":formula_label(st.session_state.extraction),"formulas":formula_entries(st.session_state.extraction),"time_meta":dict(st.session_state.time_meta),"data":st.session_state.time_result.copy()}
                         st.session_state.update(text=text,preview=preview,word_formulas=word_formulas,file=uploaded.name,fingerprint=fp,extraction=None,code=None,result=None,simulation_meta={},time_result=None,time_meta={})
                         st.success(f"已读取 {uploaded.name}，检测到 {len(word_formulas)} 个 Word 公式。")
-    with c2: st.markdown('<div class="card"><b>适用文件</b><br><span style="color:#65758b;font-size:13px">包含明确公式、输入输出变量及变量释义的政策条款。当前 Demo 不处理隐含规则推导和市场博弈。</span></div>',unsafe_allow_html=True)
     if st.session_state.text:
         with st.expander("查看提取的政策原文"):
             st.text_area("原文",st.session_state.preview,height=220,label_visibility="collapsed")
