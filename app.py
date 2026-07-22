@@ -226,9 +226,9 @@ def power_series_role(variable: dict) -> str | None:
     is_power = any(keyword in text for keyword in ("功率", "power")) or identity.startswith("p")
     if not is_power:
         return None
-    if any(keyword in text for keyword in ("指令功率", "下达的出力指令", "dispatch", "instruction", "zhiling")):
+    if any(keyword in text for keyword in ("指令功率", "下达的出力指令", "中标出力", "出清出力", "计划出力", "计划功率", "dispatch", "instruction", "zhiling", "zhongbiao")):
         return "instruction"
-    if any(keyword in text for keyword in ("实际功率", "实时发电功率", "实际发（放）电或用（充）电功率", "actual", "shiji")):
+    if any(keyword in text for keyword in ("实际功率", "实测功率", "实际发电", "实际出力", "实时发电功率", "实际发（放）电或用（充）电功率", "actual", "shiji")):
         return "actual"
     return None
 
@@ -1124,6 +1124,87 @@ with time_tab:
             instruction_variable = sorted(role_variables["instruction"], key=role_priority)[0] if role_variables["instruction"] else None
             actual_series = as_period_array(supplied_by_python.get(actual_variable["python_name"]), periods) if actual_variable else None
             instruction_series = as_period_array(supplied_by_python.get(instruction_variable["python_name"]), periods) if instruction_variable else None
+
+            missing_sources: list[tuple[str, str, float, float, float]] = []
+            if actual_series is None:
+                missing_sources.append(("actual", "实际发电功率（偏差判定）", 300.0, 12.0, 6.0))
+            if instruction_series is None:
+                missing_sources.append(("instruction", "指令/中标出力功率（偏差判定）", 300.0, 10.0, 2.0))
+            if missing_sources:
+                st.warning("政策解析结果未完整提供偏差判定所需功率序列，已自动补充专用仿真输入。")
+                source_columns = st.columns(len(missing_sources))
+                for source_column, (role, label, default_base, default_amplitude, default_noise) in zip(source_columns, missing_sources):
+                    synthetic_name = f"__deviation_{role}_power"
+                    synthetic_variable = {
+                        "python_name": synthetic_name,
+                        "symbol": "P_{实际,i,t}" if role == "actual" else "P_{指令,i,t}",
+                        "name": label,
+                        "kind": "array",
+                    }
+                    with source_column:
+                        with st.container(border=True):
+                            st.markdown(f"**{label}**")
+                            st.markdown(f"${synthetic_variable['symbol']}$")
+                            st.caption("系统补充的执行偏差时段判定输入")
+                            source_mode = st.selectbox(
+                                "序列类型",
+                                ["固定值", "周期变化", "随机波动", "周期 + 随机"],
+                                index=3,
+                                key=f"time_mode_{target.get('id')}_{synthetic_name}",
+                            )
+                            source_base = st.number_input(
+                                "基准值（MW）",
+                                value=default_base,
+                                key=f"time_base_{target.get('id')}_{synthetic_name}",
+                                format="%.6f",
+                            )
+                            source_amplitude = 0.0
+                            source_noise = 0.0
+                            if source_mode in {"周期变化", "周期 + 随机"}:
+                                source_amplitude = st.number_input(
+                                    "周期振幅（%）",
+                                    min_value=0.0,
+                                    max_value=100.0,
+                                    value=default_amplitude,
+                                    step=1.0,
+                                    key=f"time_amp_{target.get('id')}_{synthetic_name}",
+                                )
+                            if source_mode in {"随机波动", "周期 + 随机"}:
+                                source_noise = st.number_input(
+                                    "随机标准差（%）",
+                                    min_value=0.0,
+                                    max_value=100.0,
+                                    value=default_noise,
+                                    step=1.0,
+                                    key=f"time_noise_{target.get('id')}_{synthetic_name}",
+                                )
+                            phase, source_rng = stable_series_randomness(random_seed, synthetic_variable)
+                            source_series = make_time_series(
+                                float(source_base),
+                                source_mode,
+                                float(source_amplitude),
+                                float(source_noise),
+                                periods,
+                                phase,
+                                source_rng,
+                            )
+                    supplied_by_python[synthetic_name] = source_series.tolist()
+                    preview_data[synthetic_name] = source_series
+                    scenario_inputs.append({
+                        "variable": stable_variable_identity(synthetic_variable),
+                        "mode": source_mode,
+                        "base": float(source_base),
+                        "amplitude_percent": float(source_amplitude),
+                        "noise_percent": float(source_noise),
+                        "purpose": "自动判定执行偏差时段",
+                    })
+                    if role == "actual":
+                        actual_variable = synthetic_variable
+                        actual_series = source_series
+                    else:
+                        instruction_variable = synthetic_variable
+                        instruction_series = source_series
+
             if actual_series is None or instruction_series is None:
                 deviation_derivation_error = "未找到可用于自动判定的实际功率和指令功率序列，请检查变量识别结果。"
                 deviation_mask = np.zeros(periods, dtype=bool)
