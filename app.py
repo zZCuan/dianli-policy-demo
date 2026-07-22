@@ -374,7 +374,156 @@ def make_time_series(base: float, mode: str, amplitude_percent: float, noise_per
     return series
 
 
-def run_time_simulation(code: dict, leaves: list[dict], supplied_by_python: dict[str, Any], start_time, periods: int, interval_minutes: int) -> tuple[pd.DataFrame, list[str]]:
+def aggregate_display_for_scalar_output(
+    code: dict,
+    execution_data: dict[str, Any],
+    target_formula_id: str,
+    target_output_name: str,
+    periods: int,
+) -> dict[str, Any] | None:
+    """Find the per-period contribution series behind a scalar aggregate output."""
+    target_formula = next(
+        (item for item in code.get("formulas", []) if item.get("id") == target_formula_id),
+        None,
+    )
+    if not target_formula or target_output_name not in execution_data:
+        return None
+    target_value = np.asarray(execution_data[target_output_name])
+    if target_value.ndim > 0 and target_value.size > 1:
+        return None
+
+    # 系统级执行偏差获利总额：按业务口径合并四类主体，而不是把某一个
+    # 主体的标量总额复制到整条时间轴上。
+    if target_formula_id == "total_execution_deviation_profit":
+        group_labels = {
+            "renewable": "新能源",
+            "coal": "燃煤机组",
+            "storage_discharge": "独立储能放电",
+            "vpp_discharge": "虚拟电厂放电",
+        }
+        grouped: dict[str, tuple[str, np.ndarray]] = {}
+        for formula in code.get("formulas", []):
+            if formula.get("id") == target_formula_id:
+                continue
+            for output in formula.get("output_params", []):
+                python_name = output.get("python_name", "")
+                if python_name not in execution_data:
+                    continue
+                value = execution_data[python_name]
+                if callable(value):
+                    continue
+                array = np.asarray(value)
+                if array.size != periods:
+                    continue
+                text = " ".join(
+                    str(item or "").lower()
+                    for item in (
+                        formula.get("id"),
+                        output.get("python_name"),
+                        output.get("name"),
+                        output.get("symbol"),
+                    )
+                )
+                if not any(keyword in text for keyword in ("偏差", "获利", "profit", "piancha")):
+                    continue
+                group = None
+                if "新能源" in text or "renewable" in text:
+                    group = "renewable"
+                elif "燃煤" in text or "coal" in text:
+                    group = "coal"
+                elif ("独立储能" in text or "storage" in text) and ("放电" in text or "discharge" in text):
+                    group = "storage_discharge"
+                elif ("虚拟电厂" in text or "vpp" in text) and ("放电" in text or "discharge" in text):
+                    group = "vpp_discharge"
+                if group and group not in grouped:
+                    grouped[group] = (python_name, array.reshape(-1).astype(float))
+
+        if grouped:
+            market_series = np.sum([item[1] for item in grouped.values()], axis=0)
+            included = [group_labels[key] for key in group_labels if key in grouped]
+            missing = [group_labels[key] for key in group_labels if key not in grouped]
+            return {
+                "mode": "market_aggregate",
+                "series_name": "R_market_execution_deviation_it",
+                "series_label": "四类主体各时段执行偏差获利合计",
+                "series": market_series,
+                "total": float(np.sum(market_series)),
+                "included_components": included,
+                "missing_components": missing,
+            }
+
+    def base_name(name: str) -> str:
+        normalized = str(name or "").lower()
+        for suffix in ("_it", "_t", "_i"):
+            if normalized.endswith(suffix):
+                normalized = normalized[: -len(suffix)]
+                break
+        return normalized
+
+    target_base = base_name(target_output_name)
+    candidates: list[tuple[int, dict, np.ndarray]] = []
+    selectors: list[np.ndarray] = []
+    for param in target_formula.get("input_params", []):
+        python_name = param.get("python_name", "")
+        if python_name not in execution_data:
+            continue
+        value = execution_data[python_name]
+        if callable(value):
+            continue
+        array = np.asarray(value)
+        if array.size != periods:
+            continue
+        text = " ".join(str(param.get(key, "") or "") for key in ("name", "description", "symbol"))
+        if any(keyword in text for keyword in ("时段集合", "时段集", "索引集合", "偏差时段")):
+            selectors.append(array.reshape(-1))
+            continue
+        score = 0
+        candidate_base = base_name(python_name)
+        if candidate_base == target_base:
+            score += 100
+        elif candidate_base in target_base or target_base in candidate_base:
+            score += 50
+        if param.get("kind") == "array":
+            score += 10
+        candidates.append((score, param, array.reshape(-1).astype(float)))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    if candidates[0][0] <= 10 and len(candidates) > 1:
+        return None
+    contributions = candidates[0][2]
+    if selectors:
+        selector = np.asarray(selectors[0])
+        if selector.dtype == np.bool_:
+            mask = selector
+        else:
+            mask = np.isfinite(selector.astype(float)) & (selector.astype(float) != 0)
+        contributions = np.where(mask, contributions, 0.0)
+
+    final_target = float(scalar_result(target_value))
+    selected_param = candidates[0][1]
+    return {
+        "mode": "aggregate",
+        "series_name": selected_param.get("python_name"),
+        "series_label": selected_param.get("name") or selected_param.get("python_name"),
+        "series": contributions,
+        "total": final_target,
+        "included_components": [],
+        "missing_components": [],
+    }
+
+
+def run_time_simulation(
+    code: dict,
+    leaves: list[dict],
+    supplied_by_python: dict[str, Any],
+    start_time,
+    periods: int,
+    interval_minutes: int,
+    target_formula_id: str,
+    target_output_name: str,
+) -> tuple[pd.DataFrame, list[str], dict[str, Any]]:
     supplied = {
         variable.get("symbol") or variable["python_name"]: supplied_by_python[variable["python_name"]]
         for variable in leaves
@@ -390,7 +539,24 @@ def run_time_simulation(code: dict, leaves: list[dict], supplied_by_python: dict
             frame[name] = scalar_result(array)
         elif array.size == periods:
             frame[name] = array.reshape(-1)
-    return frame, failures
+    display_info: dict[str, Any] = {
+        "mode": "time_series",
+        "series_name": target_output_name,
+        "series_label": target_output_name,
+    }
+    aggregate_info = aggregate_display_for_scalar_output(
+        code,
+        execution.get("data", {}),
+        target_formula_id,
+        target_output_name,
+        periods,
+    )
+    if aggregate_info is not None:
+        frame[aggregate_info["series_name"]] = aggregate_info["series"]
+        # CSV 中保留总额字段，并确保系统总额采用四类主体汇总后的正确值。
+        frame[target_output_name] = aggregate_info["total"]
+        display_info = aggregate_info
+    return frame, failures, display_info
 
 
 def style_chart(fig):
@@ -832,16 +998,31 @@ with time_tab:
         if st.button("▶ 运行时序仿真", disabled=not selected_output, use_container_width=True):
             try:
                 with st.spinner(f"正在计算 {periods} 个时段…"):
-                    time_result, failures = run_time_simulation(selected_code, leaves, supplied_by_python, pd.Timestamp(start_date), periods, interval_minutes)
+                    time_result, failures, display_info = run_time_simulation(
+                        selected_code,
+                        leaves,
+                        supplied_by_python,
+                        pd.Timestamp(start_date),
+                        periods,
+                        interval_minutes,
+                        target.get("id", ""),
+                        selected_output.get("python_name", ""),
+                    )
                     st.session_state.time_result = time_result
                     st.session_state.time_meta = {
                         "formula_id": target.get("id"),
                         "formula_name": source.get("name", target.get("id")),
-                        "y": selected_output.get("python_name"),
-                        "y_name": selected_output.get("name") or selected_output.get("python_name"),
+                        "y": display_info.get("series_name") or selected_output.get("python_name"),
+                        "y_name": display_info.get("series_label") or selected_output.get("name") or selected_output.get("python_name"),
+                        "target_y": selected_output.get("python_name"),
+                        "target_name": selected_output.get("name") or selected_output.get("python_name"),
                         "failures": failures,
                         "scenario_fingerprint": scenario_fingerprint,
                         "scenario_config": scenario_config,
+                        "display_mode": display_info.get("mode", "time_series"),
+                        "aggregate_total": display_info.get("total"),
+                        "included_components": display_info.get("included_components", []),
+                        "missing_components": display_info.get("missing_components", []),
                     }
             except Exception as exc:
                 st.error(f"时序仿真失败：{type(exc).__name__}: {exc}")
@@ -856,9 +1037,17 @@ with time_tab:
             result_tab, data_tab = st.tabs(["时序结果曲线", "时序数据表"])
             with result_tab:
                 if y_name in time_df.columns:
+                    if time_meta.get("aggregate_total") is not None:
+                        metric_title = "当前场景四类主体偏差获利总额" if time_meta.get("display_mode") == "market_aggregate" else "当前场景偏差获利总和"
+                        st.metric(metric_title, f"{float(time_meta['aggregate_total']):,.4f}")
+                        if time_meta.get("included_components"):
+                            st.caption("已汇总：" + "、".join(time_meta["included_components"]))
+                        if time_meta.get("missing_components"):
+                            st.warning("未识别到以下组成项：" + "、".join(time_meta["missing_components"]))
                     fig = px.line(time_df, x="时间", y=y_name, markers=True, template="plotly_white", color_discrete_sequence=["#008c74"])
                     fig.update_traces(line=dict(width=2.7), marker=dict(size=4))
-                    fig.update_layout(height=540, title=f"{time_meta.get('formula_name')}：{time_meta.get('y_name')} 时序变化", xaxis_title="时间", yaxis_title=time_meta.get("y_name"), hovermode="x unified", margin=dict(l=20, r=20, t=60, b=20))
+                    chart_suffix = "四类主体各时段合计" if time_meta.get("display_mode") == "market_aggregate" else "时序变化"
+                    fig.update_layout(height=540, title=f"{time_meta.get('formula_name')}：{time_meta.get('y_name')} {chart_suffix}", xaxis_title="时间", yaxis_title=time_meta.get("y_name"), hovermode="x unified", margin=dict(l=20, r=20, t=60, b=20))
                     st.plotly_chart(style_chart(fig), use_container_width=True)
                 else:
                     st.warning("目标输出没有形成完整时间序列，请检查生成代码和输入参数。")
