@@ -928,8 +928,3 @@ with compare_tab:
             metric_columns[3].metric("变化率", f"{mean_change_rate:+.2f}%" if pd.notna(mean_change_rate) else "—")
         else:
             st.warning("两次时序仿真必须都包含时间列和数值型目标输出，才能生成结果曲线对比。")
-
-st.markdown(
-    '<div class="executive-note"><b>演示说明</b>　系统用于验证电力交易政策计算规则的自动识别、代码化与场景分析能力。模型生成结果须经业务专家复核，不作为正式交易结算依据。</div>',
-    unsafe_allow_html=True,
-)
