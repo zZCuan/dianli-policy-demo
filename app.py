@@ -411,11 +411,16 @@ for key, default in {"text":"","preview":"","word_formulas":[],"file":"","finger
     st.session_state.setdefault(key, default)
 
 with st.sidebar:
-    st.markdown("## 电力政策智算平台")
+    st.markdown("## 黑龙江电力交易规则仿真")
     st.caption("Policy Intelligence & Simulation")
     st.divider()
     st.markdown("#### 任务进度")
-    for label, done in [("上传政策文件",st.session_state.text),("识别公式变量",st.session_state.extraction),("生成计算代码",st.session_state.code),("完成时序仿真",isinstance(st.session_state.time_result,pd.DataFrame))]:
+    for label, done in [
+        ("上传政策文件", st.session_state.text),
+        ("文件解析识别", st.session_state.extraction and st.session_state.code),
+        ("政策规则仿真", isinstance(st.session_state.time_result, pd.DataFrame)),
+        ("政策版本对比", bool(st.session_state.baseline) and isinstance(st.session_state.time_result, pd.DataFrame)),
+    ]:
         st.markdown(f"{'●' if done else '○'} &nbsp; {label}")
     st.divider()
     st.markdown("#### 智能引擎")
